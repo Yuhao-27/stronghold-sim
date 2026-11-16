@@ -156,6 +156,7 @@ function parseSegment(seg, ctx){
   scan(/技力自然回复速度\s*\+\s*([\d.]+)/g, m => { const mm = emptyMods(); mm.spRegen = +m[1]*factor; push(mm, isCond(m.index, m[0].length), false, `技力回复+${Math.round(mm.spRegen*1000)/1000}/秒${factor!==1?factorDesc:""}`); });
   scan(/(?:技能开启所需技力|技力消耗)\s*-\s*([\d.]+)%/g, m => { const mm = emptyMods(); mm.spCostP = +m[1]; push(mm, isCond(m.index, m[0].length), false, `技力消耗-${m[1]}%`); });
   scan(/初始技力\s*\+\s*([\d.]+)/g, m => { const mm = emptyMods(); mm.initSp = +m[1]; push(mm, isCond(m.index, m[0].length), false, `初始技力+${m[1]}`); });
+  scan(/部署后立即(?:随机)?获得\s*(\d+)\s*(?:[~～-]\s*(\d+))?\s*点技力/g, m => { const v = m[2] ? (+m[1] + +m[2]) / 2 : +m[1]; const mm = emptyMods(); mm.initSp = v; push(mm, false, false, `部署后技力+${v}${m[2] ? `（${m[1]}~${m[2]} 取平均）` : ""}`); });
   // --- 额外伤害 ---
   const extra = (m, n, pct, type) => {
     const mm = emptyMods(); mm.extra.push({n: n ? toN(n.replace("次","")) : 1, pct:+pct, type: type==="法术"?"magic":type==="真实"?"true":"phys"});
@@ -261,6 +262,15 @@ function unitEffects(u, pos, ctx){
       return false;
     }});
   });
+  list.forEach(r => { if (/^bond:莱塔尼亚#/.test(r.key) && /一个乐部/.test(r.text)) r.items = r.items.filter(it => !it.m.aspd); });
+  for (let i = list.length - 1; i >= 0; i--) if (!list[i].items.length) list.splice(i, 1);
+  // 1.4 领袖模拟：小怪被击倒带来的效果（平均值）
+  const F = ctx.fight;
+  if (F && pos.zone === "field"){
+    if (F.leAura > 0 && myBonds.has("莱塔尼亚")){ const mm = emptyMods(); mm.aspd = F.leAura; list.push({key:"fight:le", src:"「一个乐部」在场", text:"每个「一个乐部」在场时【莱塔尼亚】干员攻速+20（可叠加），这里取战斗中的平均个数", items:[{m:mm, cond:false, skillOnly:false, desc:`攻速+${Math.round(F.leAura*10)/10}（平均 ${Math.round(F.leAura/2)/10} 个乐部）`}], cond:false, defOn:false}); }
+    const drum = u.equips.filter(e => e === "莱塔尼亚小鼓").length;
+    if (F.killRate > 0 && drum){ const mm = emptyMods(); mm.spRegen = 2 * F.killRate; list.push({key:"fight:drum", src:"装备「莱塔尼亚小鼓」", text:"攻击范围内每次有单位被击倒时回复2技力", items:[{m:mm, cond:false, skillOnly:false, desc:`技力回复+${Math.round(mm.spRegen*100)/100}/秒（按小怪击倒数）`}], cond:false, defOn:false}); }
+  }
   // 1.5 其他战场干员天赋挂在敌人身上的减益：「攻击使目标…受到的法术伤害提高 N 点」
   if (pos.zone === "field") (ctx.field || []).forEach(v => {
     const vs = src(v.name), vo = ctx.OPS[v.name]; if (!vs || !vo) return;
