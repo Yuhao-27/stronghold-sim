@@ -794,7 +794,7 @@ function renderBonds(state){
   }).join("") || `<div class="muted">战场上还没有干员</div>`;
 }
 let lastState = null;
-const ctxFor = state => ({state, layersOf, OPS, EQUIP, D, unitBonds, calc:S.calc, strat:STRAT[S.strat] || null});
+const ctxFor = state => ({state, layersOf, OPS, EQUIP, D, unitBonds, calc:S.calc, strat:STRAT[S.strat] || null, field:S.field.slice(0, fieldCap()).filter(Boolean)});
 const f0 = v => Math.round(v).toLocaleString("en-US");
 const f2 = v => (Math.round(v*100)/100).toString();
 const TYPE_CN = {phys:"物理", magic:"法术", true:"真实", heal:"治疗"};

@@ -46,7 +46,7 @@ const STATW = {"攻击力":"atk","生命值":"hp","生命上限":"hp","最大生
 const CONDRE = /时|后|期间|每次|每有|每秒|每击倒|每阻挡|首次|若|当|如果|内|阻挡|被击倒|击倒|叠加/;
 const ANGLE_OK = /^<(战斗中|在场\d+名[^>]*|达到\d+层|首次到达\d+层)>/;
 
-function emptyMods(){ return {atkP:0,atkF:0,hpP:0,hpF:0,defP:0,defF:0,res:0,aspd:0,itv:0,dmg:[],atkMul:1,defIgnP:0,resIgnP:0,defIgnF:0,resIgnF:0,spRegen:0,spCostP:0,initSp:0,extra:[],weak:false,enemyResF:0,enemyDefP:0,dot:[]}; }
+function emptyMods(){ return {atkP:0,atkF:0,hpP:0,hpF:0,defP:0,defF:0,res:0,aspd:0,itv:0,dmg:[],atkMul:1,defIgnP:0,resIgnP:0,defIgnF:0,resIgnF:0,spRegen:0,spCostP:0,initSp:0,extra:[],weak:false,enemyResF:0,enemyDefP:0,dot:[],magicFlat:0}; }
 
 /* 解析一段效果文本 → [{mods, cond, skillOnly, desc}]，一个 seg 内的条件项合并为一个开关 */
 function parseSegment(seg, ctx){
@@ -74,7 +74,8 @@ function parseSegment(seg, ctx){
     return p;
   };
   const isCond = (idx, len) => {
-    const p = prefixOf(idx);
+    const last = t.slice(0, idx).split(/[，；]/).pop();
+    const p = /^\s*在场时/.test(last) ? last.replace(/^\s*在场时/, "") : prefixOf(idx);
     if (/<[^>]+>/.test(p.replace(/<(在场\d+名[^>]*|达到\d+层|首次到达\d+层)>/g,""))) return true;
     if (CONDRE.test(p.replace(/技能期间|技能持续期间|处于技能期间/g,""))) return true;
     const after = t.slice(idx+len, idx+len+30);
@@ -184,10 +185,12 @@ function parseSkill(sk, rank){
     p.burst = +m[1]; p.burstAll = /所有敌人|范围内/.test(m[0]); if (m[2]) p.burstType = m[2];
   }
   const rest = p.burst ? d.replace(m[0], "") : d;
-  if ((m = rest.match(/攻击(?:造成|变为|改为)?[^，；]*?攻击力\s*([\d.]+)%\s*的?(物理|法术|真实)?(?:伤害|群体)/))){
+  if ((m = rest.match(/最高\s*([\d.]+)%\s*(?:的)?攻击力的?(物理|法术|真实)?伤害/))){
+    p.hitScale = +m[1]; if (m[2]) p.type = m[2]; p.scaleNote = "按最高倍率";
+  } else if ((m = rest.match(/攻击(?:造成|变为|改为)?[^，；]*?攻击力\s*([\d.]+)%\s*的?(物理|法术|真实)?(?:伤害|群体)/))){
     p.hitScale = +m[1]; if (m[2]) p.type = m[2];
   } else if ((m = rest.match(/攻击力\s*([\d.]+)%\s*的?(物理|法术|真实)伤害/))) { p.hitScale = +m[1]; p.type = m[2]; }
-  if ((m = rest.match(/连续攻击\s*(\d+|两|三|四)\s*次|攻击\s*(\d+|两|三|四)\s*次/))) p.hits = toN(m[1]||m[2]);
+  if ((m = rest.match(/连续攻击\s*(\d+|两|三|四)\s*次|攻击\s*(\d+|两|三|四)\s*次|(\d+|两|三|四)\s*连击/))) p.hits = toN(m[1]||m[2]||m[3]);
   if ((m = rest.match(/同时攻击\s*(\d+|两|三|四|五)\s*个?(?:目标|敌人)/))) p.targets = toN(m[1]);
   if ((m = rest.match(/攻击目标数\s*\+\s*(\d+)/))) p.targets = 1 + +m[1];
   if (!p.type && /法术伤害/.test(rest)) p.type = "法术";
@@ -258,6 +261,14 @@ function unitEffects(u, pos, ctx){
       return false;
     }});
   });
+  // 1.5 其他战场干员天赋挂在敌人身上的减益：「攻击使目标…受到的法术伤害提高 N 点」
+  if (pos.zone === "field") (ctx.field || []).forEach(v => {
+    const vs = src(v.name), vo = ctx.OPS[v.name]; if (!vs || !vo) return;
+    const tt = activeTalents(v, vo, vs).map(x => x.text).join("；");
+    const mm = tt.match(/攻击使目标[^；]*?受到的法术伤害提高\s*(\d+)\s*点/); if (!mm) return;
+    const it = {m: Object.assign(emptyMods(), {magicFlat: +mm[1]}), cond:true, defOn:"enemy", skillOnly:false, desc:`敌人受到的法术伤害每次 +${mm[1]}`};
+    list.push({key:"foe:"+v.name, src:`天赋（${v.name}）`, text:mm[0], items:[it], cond:true, defOn:"enemy"});
+  });
   // 2. 装备（基础效果）
   u.equips.filter(Boolean).forEach((e, i) => {
     const E = ctx.EQUIP[e]; if (!E) return;
@@ -291,6 +302,13 @@ function unitEffects(u, pos, ctx){
   // 4. 天赋（按精英阶段/模组等级选择变体）
   const cfg = config(u, o.tier);
   const modSel = moduleOf(u, cfg, s);
+  const groups = talentGroups(u, cfg, s, modSel);
+  Object.values(groups).forEach(t => add("tal:"+t.g, `天赋「${t.name}」`, t.text, {scope: seg => /^(?:自身|在场时)/.test(seg) || !/身后|身前|其余|其他|两侧|周围|相邻/.test(seg) || /自身及/.test(seg) ? true : false}));
+  if (modSel && modSel.m.trait) add("modtrait", `模组「${modSel.m.name}」特性`, modSel.m.trait);
+  return {list, notes:[], cls, talText: Object.values(groups).map(t => t.text).join("；")};
+}
+function activeTalents(u, o, s){ const cfg = config(u, o.tier); return Object.values(talentGroups(u, cfg, s, moduleOf(u, cfg, s))); }
+function talentGroups(u, cfg, s, modSel){
   const groups = {};
   s.talents.forEach(t => {
     if (/潜能/.test(t.cond)) return;
@@ -305,9 +323,7 @@ function unitEffects(u, pos, ctx){
     }
     groups[t.g] = t;
   });
-  Object.values(groups).forEach(t => add("tal:"+t.g, `天赋「${t.name}」`, t.text, {scope: seg => /^(?:自身|在场时)/.test(seg) || !/身后|身前|其余|其他|两侧|周围|相邻/.test(seg) || /自身及/.test(seg) ? true : false}));
-  if (modSel && modSel.m.trait) add("modtrait", `模组「${modSel.m.name}」特性`, modSel.m.trait);
-  return {list, notes:[], cls, talText: Object.values(groups).map(t => t.text).join("；")};
+  return groups;
 }
 function moduleOf(u, cfg, s){
   if (!cfg.mod || !s.modules.length || cfg.e < 2) return null;
@@ -329,7 +345,7 @@ function hitDamage(atk, type, en, M, weak){
   if (type === "heal") return atk;
   const def = Math.max(0, en.def * (1 - (M.defIgnP + (M.enemyDefP||0))/100) - M.defIgnF);
   const res = Math.max(0, en.res * (1 - M.resIgnP/100) - M.resIgnF - (M.enemyResF||0));
-  const phys = Math.max(atk - def, atk*0.05), mag = Math.max(atk*(1 - res/100), atk*0.05);
+  const phys = Math.max(atk - def, atk*0.05), mag = Math.max(atk*(1 - res/100), atk*0.05) + (M.magicFlat||0);
   if (weak && type !== "true") return Math.max(phys, mag);
   return type === "true" ? atk : type === "magic" ? mag : phys;
 }
@@ -338,6 +354,7 @@ function sumMods(items){
   items.forEach(({it, srcKey}) => {
     const m = it.m;
     ["atkP","atkF","hpP","hpF","defP","defF","res","aspd","itv","defIgnP","resIgnP","defIgnF","resIgnF","spRegen","spCostP","initSp","enemyResF","enemyDefP"].forEach(k => M[k] += m[k]);
+    M.magicFlat = Math.max(M.magicFlat, m.magicFlat||0);
     M.atkMul *= m.atkMul; M.extra.push(...m.extra); M.dot.push(...(m.dot||[])); M.weak = M.weak || m.weak;
     m.dmg.forEach(v => dmgBySrc[srcKey] = Math.max(dmgBySrc[srcKey]||1, v));
   });
