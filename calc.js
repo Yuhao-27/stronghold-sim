@@ -190,7 +190,10 @@ function parseSkill(sk, rank){
   if ((m = d.match(/(?:立即|开启技能时|技能开启时|开启时)[^；]*?造成[^；]*?攻击力\s*([\d.]+)%\s*的?(物理|法术|真实)?伤害/))){
     p.burst = +m[1]; p.burstAll = /所有敌人|范围内/.test(m[0]); if (m[2]) p.burstType = m[2];
   }
-  const rest = p.burst ? d.replace(m[0], "") : d;
+  // “受到的物理与法术伤害”指承伤或易伤，不代表输出类型。
+  // 保留“使目标受到相当于攻击力 X% 的法术伤害”等主动伤害描述。
+  const rest = (p.burst ? d.replace(m[0], "") : d)
+    .replace(/受到的(?:所有|全部)?(?:(?:物理|法术|真实)[与和及、或/])*(?:物理|法术|真实)伤害/g, "受到的伤害");
   if ((m = rest.match(/最高\s*([\d.]+)%\s*(?:的)?攻击力的?(物理|法术|真实)?伤害/))){
     p.hitScale = +m[1]; if (m[2]) p.type = m[2]; p.scaleNote = "按最高倍率";
   } else if ((m = rest.match(/攻击(?:造成|变为|改为)?[^，；]*?攻击力\s*([\d.]+)%\s*的?(物理|法术|真实)?(?:伤害|群体)/))){

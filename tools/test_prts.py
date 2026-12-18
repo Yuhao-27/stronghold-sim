@@ -91,8 +91,31 @@ with sync_playwright() as pw:
     p.evaluate("openRec(false);recV='list';renderRec();closeRec();recLoad('old')")
     assert p.evaluate("!S.field[0]&&!S.bench[0]")
     p.evaluate("S=normalize(savedAll()['旧']);render()")
-    p.set_input_files('#fileIn',dict(name='old.json',mimeType='application/json',buffer=json.dumps({'current':old,'saved':{'旧':old}}).encode()))
-    p.wait_for_function("Object.keys(savedAll()).length===2")
+    p.click('#rotation')
+    p.reload()
+    assert p.is_hidden('#rotation')
+    p.evaluate("retired.add('测试轮替');checkRotation({name:'测试轮替'})")
+    assert p.is_visible('#rotation') and '测试轮替' in p.inner_text('#rotation')
+    print('轮替：关闭后刷新隐藏，新增名单后可见')
+    def import_saved(saved):
+        payload=json.dumps({'current':old,'saved':saved}).encode()
+        p.set_input_files('#fileIn',dict(name='old.json',mimeType='application/json',buffer=payload))
+        p.wait_for_function("!document.getElementById('fileIn').value")
+        assert p.text_content('#toast').startswith('已导入')
+        return p.evaluate("Object.fromEntries(Object.entries(savedAll()).map(([k,v])=>[k,v.layers.莱塔尼亚]))")
+    for _ in range(2):
+        result=import_saved({'旧':old})
+        print('同名相同',result)
+        assert result=={'旧':19}
+    changed=dict(old,layers={'莱塔尼亚':20})
+    for _ in range(2):
+        result=import_saved({'旧':changed})
+        print('同名不同',result)
+        assert result=={'旧':19,'旧（导入1）':20}
+    assert import_saved({'旧（导入1）':changed})==result
+    result=import_saved({'旧（导入1）':dict(old,layers={'莱塔尼亚':21})})
+    print('副本冲突',result)
+    assert result=={'旧':19,'旧（导入1）':20,'旧（导入2）':21}
     code=p.evaluate("x=>shareCode(x)",old)
     p.evaluate("S=emptyLineup()")
     p.goto(url+'#s='+code)

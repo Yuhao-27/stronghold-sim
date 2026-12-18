@@ -591,7 +591,9 @@ const store = {
 };
 // 老存档与森空岛战绩保留原始记录，仅在装载到棋盘时跳过轮替干员。
 const retired = new Set(["矩","乌有"].filter(n => !OPS[n]));
-const rotated = new Set();
+const rotationKey = "wsxy-rotation-dismissed";
+const dismissed = store.get(rotationKey, []);
+const rotated = new Set(Array.isArray(dismissed) ? dismissed : []);
 function checkRotation(data){
   if (!data) return;
   if (typeof data==="object"){
@@ -607,7 +609,10 @@ function checkRotation(data){
   el.textContent = [...rotated].join("、")+"已轮替，载入时跳过对应位置。点此关闭";
   el.hidden = false;
 }
-document.getElementById("rotation").onclick = () => { $("rotation").hidden = true; };
+document.getElementById("rotation").onclick = () => {
+  store.set(rotationKey, [...rotated]);
+  $("rotation").hidden = true;
+};
 function normalize(L){
   checkRotation(L);
   const n = emptyLineup();
@@ -2523,15 +2528,25 @@ $("fileIn").addEventListener("change", async e => {
     const j = JSON.parse(await f.text());
     checkRotation(j);
     const saved = j.saved || (j.field ? {[j.name||"导入的阵容"]: j} : {});
-    const all = savedAll(); Object.entries(saved).forEach(([k,v]) => {
-      let key=k, i=1;
-      while (Object.hasOwn(all,key)) key=k+"（导入"+i+++"）";
-      all[key] = normalize(v);
+    const all = savedAll();
+    let added = 0;
+    const baseName = k => k.replace(/(?:（导入\d+）)+$/, "");
+    // 对象键顺序不影响内容。棋盘位置、候选顺序等数组仍按顺序比较。
+    const fingerprint = lineup => JSON.stringify(lineup, (_, x) =>
+      x && typeof x === "object" && !Array.isArray(x)
+        ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
+    Object.entries(saved).forEach(([k,v]) => {
+      const base = baseName(k), lineup = normalize(v), signature = fingerprint(lineup);
+      if (Object.keys(all).some(n => baseName(n) === base && fingerprint(normalize(all[n])) === signature)) return;
+      let key = k.replace(/(（导入\d+）)(?:（导入\d+）)+$/, "$1"), i = 1;
+      while (Object.hasOwn(all,key)) key = base+"（导入"+i+++"）";
+      all[key] = lineup;
+      added++;
     });
     store.set("wsxy-lineups", all);
     if (j.current) S = normalize(j.current);
     const nr = Array.isArray(j.records) ? recMerge(j.records) : 0;
-    refreshSaved(); render(); toast(`已导入 ${Object.keys(saved).length} 个阵容` + (nr ? `、${nr} 条对局记录` : ""));
+    refreshSaved(); render(); toast(`已导入 ${added} 个阵容` + (nr ? `、${nr} 条对局记录` : ""));
   } catch(err){ toast("导入失败：文件格式不对"); }
   e.target.value = "";
 });

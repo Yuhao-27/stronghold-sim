@@ -66,16 +66,21 @@ def clean(s,sep=' / '):
     def repl(m):
         k,*vs=m[1].split('|')
         vs=[v for v in vs if '=' not in v]
-        if k in ('±','mdi','popup/range','#var: nomerge','#var: mergenew'): return ''
+        # ± 的第二个位置参数是展示文本，只有元数据时不输出。
+        if k=='±': return vs[1] if len(vs)>1 else ''
+        if k in ('mdi','攻击范围','popup/range','#var: nomerge','#var: mergenew'): return ''
         if k=='发光': return vs[1]
         if k in ('修正lite','变动数值'): return vs[0]
         return vs[-1] if vs else ''
+    s=re.sub(r'\{\{fa\|[^{}]+\}\}[ \t]*','',s)
     while '{{' in s:
         v=re.sub(r'\{\{([^{}]+)\}\}',repl,s)
         if v==s: raise ValueError(s)
         s=v
     s=re.sub(r'\[\[(?:[^\[\]|]*\|)?([^\[\]]+)\]\]',r'\1',s)
     s=re.sub(r'</?(?:span|div|small|font|b|i|u|center|sup|nowiki)\b[^>]*>', '',s,flags=re.I)
+    # 部分原文在倍率和伤害类型之间带有孤立的左花括号。
+    s=re.sub(r'(?<=%)\{(?=的(?:物理|法术|真实)伤害)', '', s)
     return sep.join(x.strip() for x in re.split(r'<br\s*/?>|\n',s.replace("''","").replace("'",""),flags=re.I) if x.strip())
 
 def roster():
@@ -249,7 +254,10 @@ def enemy_data(e,b):
 
 def diff(a,b,path):
     if a==b: return
-    if isinstance(a,list) and isinstance(b,list) and all(isinstance(v,dict) and 'name' in v for v in a+b):
+    # 同名天赋可能有多条精英、模组记录，转成字典会漏报其中的清洗差异。
+    if (isinstance(a,list) and isinstance(b,list)
+            and all(isinstance(v,dict) and 'name' in v for v in a+b)
+            and all(len({v['name'] for v in arr})==len(arr) for arr in (a,b))):
         a,b=({v['name']:v for v in arr} for arr in (a,b))
     if isinstance(a,dict) and isinstance(b,dict):
         for k in sorted(a.keys()|b.keys()):
