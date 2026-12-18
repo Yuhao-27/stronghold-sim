@@ -144,7 +144,7 @@ function parseSegment(seg, ctx){
     const mm = emptyMods(); mm.atkMul = +m[1]/100; push(mm, true, skillOnlyAt(m.index), `攻击力×${+m[1]/100}`);
   });
   // --- 无视防御/法抗 ---
-  scan(/无视(?:目标|其)?\s*([\d.]+)\s*(%?)\s*(?:的)?(防御力|防御|法术抗性)(?:和(法术抗性|防御力?))?/g, m => {
+  scan(/无视(?:目标|其|敌人)?\s*([\d.]+)\s*(%?)\s*(?:的)?(防御力|防御|法术抗性)(?:和(法术抗性|防御力?))?/g, m => {
     const mm = emptyMods(); const v = +m[1], pct = m[2]==="%";
     [m[3], m[4]].filter(Boolean).forEach(k => {
       const isDef = /防御/.test(k);
@@ -206,6 +206,9 @@ function parseSkill(sk, rank){
   if (p.noAttack && !/弹药/.test(d) && (m = d.match(/每\s*([\d.]+)\s*秒[^；。]*?攻击力\s*([\d.]+)%\s*的?(?:范围|群体)?(物理|法术|真实)伤害/))){
     p.period = +m[1]; p.hitScale = +m[2]; p.type = m[3]; p.periodAoe = /范围|群体/.test(m[0]);
   }
+  if (p.noAttack && /飞轮/.test(d) && /每秒造成/.test(d)){
+    p.period = 1; p.periodAoe = true;
+  }
   if (!p.dur || p.dur <= 0){ p.charge = true; }
   if ((m = d.match(/攻击装有\s*(\d+)\s*发弹药/))){
     p.ammo = +m[1]; p.charge = false;
@@ -216,12 +219,33 @@ function parseSkill(sk, rank){
 }
 
 /* ---------- 收集作用于某干员的效果 ---------- */
+function bondNote(name, strat, L){
+  switch(name){
+    case "炎": return "未计入随机元素损伤及恢复加速，无法确定各元素的爆发时点。";
+    case "萨尔贡": return "未计入流沙覆盖、迟钝与束缚。每5秒法伤 " + (5000+25*L) + "，技能期间每秒法伤 " + (1200+8*L) + "。";
+    case "卡西米尔": return "真伤按部署和开技能后30秒内的普通攻击及技能攻击计算。未计入替补上场、额外部署和非攻击伤害触发。";
+    case "叙拉古": return strat==="量体裁衣"
+      ? "量体裁衣替换隐匿。65% 概率附加异常（冷却0.2秒，时长 "+(1.5+0.003*L).toFixed(3)+" 秒，麻痹除外）。同时有两种异常时每秒 "+(1400+12*L)+" 真实溅射伤害，未计入异常覆盖和溅射。"
+      : "未计入隐匿、恐惧及共享保底计数触发的真实伤害。";
+    case "谢拉格": return strat==="不融信念"
+      ? "不融信念替换寒风。不眠雪山（雪山巨人）生命 "+Math.round(33000*(1+0.02*L))+"、攻击 "+Math.round(1500*(1+0.01*L))+"、阻挡5、技能技力14。未计入移动、形态切换与伤害。"
+      : "未计入寒风的寒冷覆盖时间，对寒冷目标的加成需手动选择。";
+    default: return "";
+  }
+}
 function unitEffects(u, pos, ctx){
   // ctx: {state(compute结果), layersOf, lineupUnits:[{u,zone,i}], D, unitBonds}
+  const notes = [];
   const list = []; // {key, src, text, cond, skillOnly, m, desc}
   const o = ctx.OPS[u.name], s = src(u.name);
   const add = (key, srcLabel, text, opts={}) => {
+    let required = 0;
     text.split(/ \/ |；/).forEach((seg, si) => {
+      // 同一档位分号后的子句也受人数限制。
+      const gate = seg.match(/^<在场(\d+)名/);
+      if (gate) required = +gate[1];
+      if (opts.total < required) return;
+      if (key==="bond:卡西米尔" && /真实伤害/.test(seg)) return; // 时间轴单独计算
       if (!seg.trim()) return;
       let applicable = true, forced = opts.forced;
       // <在场N名> / <达到N层>
@@ -255,6 +279,16 @@ function unitEffects(u, pos, ctx){
     if (b.name === "绝技") member = !!u.elite;
     if (pos.zone !== "field") return;
     const L = ctx.layersOf(b.name);
+    if (member && r.total >= 6){
+      const note = bondNote(b.name, ctx.strat?.name, L);
+      if (note) notes.push("【"+b.name+"】"+note);
+      if (b.name==="卡西米尔"){
+        const m = b.effect.match(/部署后(\d+)秒内攻击时附带攻击力([\d.]+)%的真实伤害/);
+        if (m) list.push({key:"kazWindow", src:"盟约【卡西米尔】", text:m[0], cond:false,
+          items:[{m:emptyMods(), cond:false, desc:"按攻击时间计入，窗口刷新不叠加", seconds:+m[1], ratio:+m[2]/100}]});
+        else notes.push("未计入卡西米尔真实伤害，效果格式已变化");
+      }
+    }
     const zjEnh = b.name === "精准" && r.total >= 3 && ranged && !member;
     add("bond:"+b.name, `盟约【${b.name}】`, b.effect, {total:r.total, layers:L, scope: seg => {
       if (/所有干员|所有地面干员/.test(seg) && !/所有【/.test(seg)) return /地面/.test(seg) && ranged ? false : true;
@@ -287,6 +321,7 @@ function unitEffects(u, pos, ctx){
   // 2. 装备（基础效果）
   u.equips.filter(Boolean).forEach((e, i) => {
     const E = ctx.EQUIP[e]; if (!E) return;
+    if (e==="源石溶剂") notes.push("未计入源石溶剂对携带者的持续伤害。");
     const parts = E.effect.split(" / ");
     const basic = parts.filter(p => !/^【进阶】/.test(p)).join(" / ");
     add(`eq:${i}:${e}`, `装备「${e}」`, basic, {scope: seg => /左右两侧的我方干员/.test(seg) ? true : true});
@@ -313,6 +348,16 @@ function unitEffects(u, pos, ctx){
   // 3. 卫戍特质
   const trait = u.elite && o.trait_elite ? o.trait_elite : o.trait;
   if (trait) add("trait", u.elite ? "精锐特质" : "特质", trait);
+  if (trait && /层数|叠层|至多叠加\d+层/.test(trait))
+    notes.push("未计入特质自动叠层和上限变化，按手填层数计算。");
+  if (trait && /售出|资金|招募|刷新|获得一件|获得两件|盟约之币/.test(trait))
+    notes.push("未计入休整期的经济、招募和物资变化。");
+  if (trait && o.trait_type==="作战能力" && !list.some(x=>x.key.startsWith("trait#")) && !/寒冷/.test(trait))
+    notes.push("未计入特质："+trait);
+  if (trait && /寒冷/.test(trait)) notes.push("未计入特质施加的寒冷状态。");
+  if (o.name==="镜匠") notes.push("未计入狂躁损伤、受击转化和元素爆发回血。");
+  if (o.name==="诗怀雅") notes.push("未计入近战队友光环和技能对光环的增幅。");
+  if (o.name==="截云") notes.push("飞轮按目标持续在范围内估算，未计入飞行时间和减速。");
   if (!s) return {list, notes:["无属性数据"]};
   // 4. 天赋（按精英阶段/模组等级选择变体）
   const cfg = config(u, o.tier);
@@ -320,7 +365,7 @@ function unitEffects(u, pos, ctx){
   const groups = talentGroups(u, cfg, s, modSel);
   Object.values(groups).forEach(t => add("tal:"+t.g, `天赋「${t.name}」`, t.text, {scope: seg => /^(?:自身|在场时)/.test(seg) || !/身后|身前|其余|其他|两侧|周围|相邻/.test(seg) || /自身及/.test(seg) ? true : false}));
   if (modSel && modSel.m.trait) add("modtrait", `模组「${modSel.m.name}」特性`, modSel.m.trait);
-  return {list, notes:[], cls, talText: Object.values(groups).map(t => t.text).join("；")};
+  return {list, notes, cls, talText: Object.values(groups).map(t => t.text).join("；")};
 }
 function activeTalents(u, o, s){ const cfg = config(u, o.tier); return Object.values(talentGroups(u, cfg, s, moduleOf(u, cfg, s))); }
 function talentGroups(u, cfg, s, modSel){
@@ -362,7 +407,7 @@ function hitDamage(atk, type, en, M, weak){
   const res = Math.max(0, en.res * (1 - M.resIgnP/100) - M.resIgnF - (M.enemyResF||0));
   const phys = Math.max(atk - def, atk*0.05), mag = Math.max(atk*(1 - res/100), atk*0.05) + (M.magicFlat||0);
   if (weak && type !== "true") return Math.max(phys, mag);
-  return type === "true" ? atk : type === "magic" ? mag : phys;
+  return type === "true" ? atk * (en.trueRatio ?? 1) : type === "magic" ? mag : phys;
 }
 function sumMods(items){
   const M = emptyMods(); const dmgBySrc = {};
@@ -447,6 +492,8 @@ function evaluate(u, pos, ctx){
   const typeN = talType && dmgType(s, "") !== "heal" ? talType : dmgType(s, "");
   const aoeTrait = /群体|所有敌人|阻挡的所有敌人|范围内所有/.test(s.trait);
   const typeS = SP ? (SP.heal ? "heal" : SP.type ? dmgType(s, SP.type) : typeN) : typeN;
+  const kazRow = eff.list.find(x => x.key==="kazWindow");
+  const kaz = kazRow && enabled(kazRow,kazRow.items[0]) ? kazRow.items[0] : null;
   const rates = (en, nT) => {
     nT = Math.max(1, nT||1);
     const aoeN = aoeTrait ? nT : 1;
@@ -464,6 +511,10 @@ function evaluate(u, pos, ctx){
         : SP.noAttack ? 0 : perHit(Fs, Ms, SP.hitScale, typeS, tS) * SP.hits / Fs.interval) + dot(Fs, Ms);
       if (SP.burst) r.B = perHit(Fs, Ms, SP.burst, dmgType(s, SP.burstType||""), SP.burstAll ? nT : 1);
       if (SP.charge) r.C = perHit(Fs, Ms, SP.hitScale, typeS, tS) * SP.hits;
+    }
+    if (kaz){
+      r.kn = typeN==="heal" ? 0 : Fn.atk * kaz.ratio * aoeN / Fn.interval;
+      r.ks = !SP || SP.noAttack || typeS==="heal" ? 0 : Fs.atk * kaz.ratio * Math.min(nT,Math.max(SP.targets,aoeN)) * SP.hits;
     }
     return r;
   };
@@ -500,7 +551,19 @@ function evaluate(u, pos, ctx){
       sk += r.B;
       if (p.c){ const g = segs.find(x => x.a === p.t && x.m === "C"); sk += r.C * Math.min(1, (Math.min(T1, g ? g.b : T1) - p.t) / Fn.interval); }
     }
-    return {n, s: sk};
+    let tn=0, ts=0;
+    if (kaz){
+      let end=kaz.seconds;
+      for (const g of segs){
+        if (g.a>=T1) break;
+        if (g.m!=="N") end=g.a+kaz.seconds;
+        const span=Math.max(0, Math.min(g.b,T1,end)-Math.max(g.a,T0));
+        if (g.m==="N") tn+=span*r.kn;
+        else if (g.m==="S") ts+=span*r.ks/Fs.interval;
+        else if (g.a>=T0) ts+=r.ks;
+      }
+    }
+    return {n:n+tn, s:sk+ts, tn, ts};
   };
   const damageIn = (r, T0, T1) => { const d = damageSplit(r, T0, T1); return d.n + d.s; };
   // 单次攻击对给定敌人的伤害（不含伤害倍率），用来核对是否破防：物理低于防御时只剩攻击力的 5%
@@ -519,9 +582,9 @@ function evaluate(u, pos, ctx){
     typeN, typeS, dpsN:R0.N, dpsS:R0.S, burstDmg:R0.B, chargeHit:R0.C, avg: total / X, avgN: split.n / X, avgS: split.s / X, total, totalN: split.n, totalS: split.s, casts, timeline, X,
     rates, damageIn, damageSplit, hitInfo, segs, imp, heal: typeN === "heal", burn, foot, idleUp,
     magicHit: (en, pct, skill) => hitDamage((skill ? Fs : Fn).atk * pct/100, "magic", en, skill ? Ms : Mn, false) * (skill ? Ms : Mn).dmgMul * (skill ? 1 + idleUp/100 : 1),
-    notes: B.notes.concat(SP && /受击回复/.test(SP.sp) ? ["受击回复技能：不计受击回复，平均值只含普攻"] : [])
+    notes: B.notes.concat(eff.notes, SP && /受击回复/.test(SP.sp) ? ["受击回复技能：不计受击回复，平均值只含普攻"] : [])
                  .concat(SP && /被动/.test(SP.sp) ? ["被动技能：效果已按常驻计入"] : [])
   };
 }
-return {TIERCFG, src, evaluate, parseSkill, config, CLASSES};
+return {bondNote, TIERCFG, src, evaluate, parseSkill, config, CLASSES};
 })();

@@ -23,6 +23,11 @@ for name, v in cx["operators"].items():
     if v.get("charId"):
         out["op"][v["charId"]] = name
         if name not in ops: miss["op"].append(name)
+# 保留 update_prts.py 从干员本体页补齐的 ID 以及历史战绩中的轮替干员。
+previous = os.path.join(APP, "skland_ids.js")
+if os.path.exists(previous):
+    for cid, name in jsload(previous, "window.SKID=")["op"].items():
+        out["op"].setdefault(cid, name)
 for name, v in cx["equipment"].items():
     for i in [v.get("itemId")] + v.get("itemAliases", []):
         if i: out["eq"][i] = name
@@ -47,5 +52,5 @@ print("not in our data:", {k: sorted(set(v)) for k, v in miss.items()})
 print("our ops not mapped:", sorted(ops - set(out["op"].values())))
 print("our bonds not mapped:", sorted(bonds - set(out["bond"].values())))
 print("our strats not mapped:", sorted(strats - set(out["strat"].values())))
-hdr = "// 森空岛战绩里的编号 → 名称。编号对照来自 LBEILC/StrongholdAssistant 的 data/（Apache-2.0，基于 Moonfair/ASP_Assistant），由 build_skid.py 生成\n"
+hdr = "// 森空岛战绩里的编号 → 名称。编号对照来自 LBEILC/StrongholdAssistant 的 data/（Apache-2.0，基于 Moonfair/ASP_Assistant），由 build_skid.py 生成，干员 ID 由 tools/update_prts.py 据 PRTS 本体页补充\n"
 open(os.path.join(APP, "skland_ids.js"), "w", encoding="utf8").write(hdr + "window.SKID=" + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";\n")
