@@ -83,12 +83,16 @@ def clean(s,sep=' / '):
     s=re.sub(r'(?<=%)\{(?=的(?:物理|法术|真实)伤害)', '', s)
     return sep.join(x.strip() for x in re.split(r'<br\s*/?>|\n',s.replace("''","").replace("'",""),flags=re.I) if x.strip())
 
+# 资料页用「阿米娅(医疗)」指明形态。应用内沿用「阿米娅」，旧存档和战绩不受影响。
+PAGE = {'阿米娅':'阿米娅(医疗)'}
+NAME = {v:k for k,v in PAGE.items()}
+
 def roster():
     result=[]
     parts=re.split(r'===([ⅠⅡⅢⅣⅤⅥ])阶干员===',wiki('干员数据库'))
     for tier,s in zip(parts[1::2],parts[2::2]):
         for p in templates(s,'卫戍协议/参战干员'):
-            o=dict(tier=tier,name=p['干员'])
+            o=dict(tier=tier,name=NAME.get(p['干员'],p['干员']))
             if p.get('原型'): o['prototype']=p['原型']
             o.update(bonds=[p[k] for k in sorted(p) if re.fullmatch('盟约[0-9]+',k) and p[k]],
                      trait_type=p['特质类型'],trait=clean(p['特质1']))
@@ -208,7 +212,7 @@ def enemy_data(e,b):
             if x['hidden']: x['h'+k]=number(levels[1].get(f,levels[0][f]))
         x['abilities']=[v.lstrip('·') for v in clean(info.get('能力修正') or info['能力'],'\n').splitlines()]
         # 通用本体属性由本期独立/同盟模拟的明确修正覆盖。
-        specific=next((line for line in head.splitlines() if '[['+n+']]' in line and '独立模拟' in line),'')
+        specific=next((line for line in head.splitlines() if '[['+n+']]' in line and re.search('(?:独立|个人)模拟',line)),'')
         for k,f in [('def','防御力'),('res','法术抗性')]:
             m=re.search(f+r'变为\{\{变动数值\|(\d+)',specific)
             if m: x[k]=int(m[1])
@@ -291,13 +295,13 @@ def main():
     if len(names)<len(old)*.9: raise ValueError('干员数量异常，请检查模板')
     if not args.cached:
         missing=set(re.findall(r'敌人头像\|([^|}]+)',wiki('敌方资料').split('=== 战术特训敌人 ===')[1]))-e['enemies'].keys()
-        download(sorted(missing)+names+[x['name'] for x in b['list']]+list(e['enemies']))
+        download(sorted(missing)+[PAGE.get(n,n) for n in names]+[x['name'] for x in b['list']]+list(e['enemies']))
     for n in old-set(names):
         stats['src'].pop(n,None)
         stats['map'].pop(n,None)
         py.pop(n,None)
     for n in names:
-        stats['src'][n],cid=body(n)
+        stats['src'][n],cid=body(PAGE.get(n,n))
         stats['map'][n]=n
         if cid: ids['op'][cid]=n
         else: print('没有干员id',n)
@@ -335,7 +339,8 @@ def main():
         header=prefix[0]+'window.'+prefix[1].split('=',1)[0]+'='
         value=json.dumps(v,ensure_ascii=False,separators=None if f=='data' else (',',':'),allow_nan=False)
         if f=='bosses': value=json.dumps(v,ensure_ascii=False,indent=0)
-        path.write_text(header+value+';\n',encoding='utf8')
+        crlf=path.exists() and b'\r\n' in path.read_bytes() # 保持原来的换行符
+        path.write_text(header+value+';\n',encoding='utf8',newline='\r\n' if crlf else '\n')
 
 if __name__=='__main__':
     main()

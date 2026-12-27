@@ -893,7 +893,7 @@ function calcHTML(u){
     <div class="grid">
       <label>初始技力${num("init", SP.init)}</label>
       <label>技力消耗${num("cost", SP.cost)}</label>
-      <label>持续（秒）${num("dur", SP.dur, 0.5)}</label>
+      <label>持续（秒）${SP.dur >= 9999 ? "· 9999=无限" : ""}${num("dur", Math.round(SP.dur*100)/100, 0.5)}</label>
       <label>技力回复<select data-skp="sp">${["自动回复","攻击回复","受击回复","被动"].map(x=>`<option ${x===SP.sp?"selected":""}>${x}</option>`).join("")}</select></label>
       <label>每次攻击倍率 %${num("hitScale", SP.hitScale, 5)}</label>
       <label>每次攻击段数${num("hits", SP.hits)}</label>
@@ -909,20 +909,20 @@ function calcHTML(u){
     const defOff = r.cond && !r.defOn;
     const on = defOff ? (u.conds||{})[r.key] === true : (u.conds||{})[r.key] !== false;
     return `<div class="effrow ${r.cond?"cond":""} ${on?"":"off"}"><input type="checkbox" data-cond="${esc(r.key)}" data-def="${defOff?0:1}" ${on?"checked":""}>
-      <div><span class="es">${esc(r.src)}</span>${r.defOn==="enemy"?'<span class="tag-c">敌人减益</span>':r.defOn==="stack"?'<span class="tag-c">按叠满算</span>':r.defOn?'<span class="tag-c">需站在旁边</span>':r.cond?'<span class="tag-c">条件</span>':""} ${esc(r.text)}
+      <div><span class="es">${esc(r.src)}</span>${r.defOn==="enemy"?'<span class="tag-c">敌人减益</span>':r.defOn==="stack"?'<span class="tag-c">按叠满算</span>':r.defOn==="boss"?'<span class="tag-c">打领袖时满足</span>':r.defOn?'<span class="tag-c">需站在旁边</span>':r.cond?'<span class="tag-c">条件</span>':""} ${esc(r.text)}
       <div class="ep">${r.items.map(it=>esc(it.desc)+(it.skillOnly?"（技能期间）":"")).join("；")}</div></div></div>`;
   }).join("");
   const mn = u.manual || {};
   const man = (k, label) => `<label>${label}<input type="number" data-man="${k}" value="${+mn[k]||0}"></label>`;
   const typeLbl = t => TYPE_CN[t] || t;
-  const healMode = R.typeN === "heal";
+  const healMode = R.heal;
   return `<h3>属性计算 <span class="muted" style="font-weight:normal;font-size:12px">${onField?"":"（不在战场上：盟约加成不计入）"}</span></h3>
     <div style="font-size:12px" class="muted">数据源：<b style="color:var(--text)">${esc(s.page)}</b> · ${esc(s.cls||"")}-${esc(s.branch||"")} · ${esc(s.pos||"")}
       · ${u.elite?"精锐":"初始"}：精英${R.B.e} Lv.${R.B.lv} · 技能 Rank ${R.cfg.sk} · 模组 ${modSel}</div>
     ${R.notes.map(n=>`<div class="note">${esc(n)}</div>`).join("")}
     <div class="big" style="margin:8px 0">
       <div><span>${healMode?"普攻 HPS":"普攻 DPS"}（${typeLbl(R.typeN)}）</span><b>${f0(R.dpsN)}</b></div>
-      ${SP?`<div><span>技能期间（${typeLbl(R.typeS)}）</span><b>${SP.charge?f0(R.chargeHit+R.burstDmg)+"/次":f0(R.dpsS)}</b>${!SP.charge&&R.burstDmg?`<span>开启爆发 +${f0(R.burstDmg)}/次</span>`:""}</div>`:""}
+      ${SP?`<div><span>技能期间（${typeLbl(R.typeS)}）</span><b>${SP.charge?f0(R.chargeHit+R.burstDmg)+"/次":f0(R.dpsS)}</b>${!SP.charge&&R.burstDmg?`<span>开启爆发 +${f0(R.burstDmg)}/次</span>`:""}${R.overDmg?`<span>持续伤害 +${f0(R.overDmg)}/次</span>`:""}${R.endDmg?`<span>结束时 +${f0(R.endDmg)}/次</span>`:""}</div>`:""}
       <div><span>${R.X} 秒平均</span><b>${f0(R.avg)}</b><span>普攻 ${f0(R.avgN)} + 技能 ${f0(R.avgS)}</span></div>
       <div><span>技能释放</span><b>${R.casts} 次</b><span>${R.timeline.length?"开启于 "+R.timeline.slice(0,6).join("s, ")+"s"+(R.timeline.length>6?"…":""):""}</span></div>
     </div>
@@ -931,7 +931,7 @@ function calcHTML(u){
       <tr><td>攻速</td><td>100</td><td>${f0(R.Fn.aspd)}</td><td>${SP?f0(R.Fs.aspd):"—"}</td></tr>
       <tr><td>伤害倍率</td><td>1</td><td>${f2(R.Mn.dmgMul)}</td><td>${SP?f2(R.Ms.dmgMul):"—"}</td></tr></table>
     <h3>技能</h3>${skSel}${skillBox}
-    <h3>加成来源 <span class="muted" style="font-weight:normal;font-size:12px">黄色=条件类效果，勾选即假设条件已满足；「需站在旁边」的默认算上，没站在旁边就取消勾选；「敌人减益」（如【奥术】法抗降低）和「按叠满算」（每次攻击叠加的增益）默认算上</span></h3>
+    <h3>加成来源 <span class="muted" style="font-weight:normal;font-size:12px">黄色=条件类效果，勾选即假设条件已满足；「需站在旁边」的默认算上，没站在旁边就取消勾选；「敌人减益」（如【奥术】法抗降低）和「按叠满算」（每次攻击叠加的增益）「打领袖时满足」默认算上</span></h3>
     ${effRows(R.eff.list) || '<div class="muted">没有识别到可计算的加成</div>'}
     ${R.skillEff.length?effRows(R.skillEff):""}
     <h3>手动额外加成 <span class="muted" style="font-weight:normal;font-size:12px">其他干员光环、未能自动识别的效果</span></h3>
@@ -972,7 +972,7 @@ function renderDps(state){
     if (!u) return "";
     const R = CALC.evaluate(u, {zone:"field", idx:i}, ctx);
     if (R.error) return `<tr data-sel="${i}"><td><img src="${avatar(u.name)}">${esc(u.name)}</td><td colspan="10" class="muted">${esc(R.error)}</td></tr>`;
-    const heal = R.typeN === "heal"; if (!heal){ sum += R.avg; sumN += R.avgN; sumS += R.avgS; }
+    const heal = R.heal; if (!heal){ sum += R.avg; sumN += R.avgN; sumS += R.avgS; }
     return `<tr data-sel="${i}"><td><img src="${avatar(u.name)}">${esc(u.name)}${u.elite?' <span style="color:var(--t5)">★</span>':""}</td>
       <td>${f0(R.Fn.hp)}</td><td>${f0(R.Fn.atk)}</td><td>${f0(R.Fn.def)}</td><td>${f2(R.Fn.interval)}</td>
       <td>${f0(R.dpsN)}${heal?"<span class='muted'> 治疗</span>":""}</td><td>${skillCell(R, R.dpsS, R.burstDmg, R.chargeHit)}</td>
@@ -985,7 +985,7 @@ function renderDps(state){
 }
 
 // ===== 领袖击杀模拟 =====
-// 联合模式（4 人）：猜测 PRTS 生命值是 4 人都存活时的数值，每少 1 人减 25%
+// 联合模式：PRTS「联合模拟中领袖生命值 = 表中数值 ×（存活人数 + 1%）」；表中是单人份
 const bossMulti = mode => /^(标准|险境|绝境|终极)模拟$/.test(mode || "");
 const fmtT = t => t >= 60 ? `${Math.floor(t/60)}分${(t%60).toFixed(1)}秒` : `${t.toFixed(1)}秒`;
 function bossSim(state, scale = 1, capOverride){
@@ -995,7 +995,7 @@ function bossSim(state, scale = 1, capOverride){
   const multi = bossMulti(bs.mode);
   const alive = multi ? Math.min(4, Math.max(1, Math.round(+bs.alive || 4))) : 1;
   const mate = multi && alive > 1 ? Math.max(0, +(bs.mate ?? 100) || 0) : 0;
-  const HPfull = hidden ? hpArr[1] : hpArr[0], HP = HPfull * alive / 4 * (multi ? 1 : 4);
+  const HPfull = hidden ? hpArr[1] : hpArr[0], HP = HPfull * (multi ? alive + 0.01 : 1);
   const mateK = (alive - 1) * mate / 100 / (scale || 1);   // 队友伤害 = 你“原本”的伤害 × 人数 × 比例
   const def0 = bs.def !== "" && bs.def != null ? +bs.def : (hidden ? B.hdef : B.def);
   const res0 = bs.res !== "" && bs.res != null ? +bs.res : (hidden ? B.hres : B.res);
@@ -1018,13 +1018,37 @@ function bossSim(state, scale = 1, capOverride){
   const pBu = leOn && leR.total >= 6 ? Math.min(1, (30 + 0.1 * leL) / 100) : 0;
   const SUM_LIFE = 100 / 15; // 每秒流失 15% 最大生命，约 6.67 秒
   const ctx = {...ctxFor(state), horizon:cap + pre, fight:{killRate, leAura: leOn ? 20 * pBu * killRate * SUM_LIFE : 0}};
-  const units = [];
+  const units = [], timed = []; let peak = null;
   S.field.slice(0, fieldCap()).forEach((u,i) => {
     if (!u) return;
     const R = CALC.evaluate(u, {zone:"field", idx:i}, ctx);
-    if (R.error || R.heal) return;
-    units.push({u, R, rt: st.map(s => R.rates(target(s), 1)), dmg:0, dn:0, ds:0, db:0});
+    if (R.error) return;
+    R.team.forEach(x => { if (x.win.length) timed.push({...x, from:i, who:u.name}); });   // 治疗 / 辅助的减益和鼓舞也要算
+    if (R.heal) return;
+    units.push({u, i, R, rt: st.map(s => R.rates(target(s), 1)), memo:new Map(), dmg:0, dn:0, ds:0, db:0});
+    const pk = R.peak(target(st[0])) * mul0 / (scale || 1); if (!peak || pk > peak.v) peak = {v:pk, name:u.name};
   });
+  // 限时效果：同类取最高（降防、降抗的百分比和固定值分开算）；鼓舞不给自己，吟游者自身不受鼓舞
+  const nField = Math.max(1, S.field.slice(0, fieldCap()).filter(Boolean).length - 1);
+  const ratesAt = (x, k, inB, now) => {
+    if (!timed.length) return (inB ? x.rtB : x.rt)[k];
+    const a = {vuln:0, mvuln:0, defP:0, defF:0, resP:0, inspire:0, atkP:0}; let any = false;
+    for (const e of timed){
+      if ((e.k === "inspire" || e.k === "atkP") && e.from === x.i) continue;
+      if (!e.win.some(w => now >= w[0] && now < w[1])) continue;
+      const v = e.one ? e.v / nField : e.v; if (v > a[e.k]){ a[e.k] = v; any = true; }
+    }
+    if (!any) return (inB ? x.rtB : x.rt)[k];
+    const key = [k, inB, ...Object.values(a)].join(); let r = x.memo.get(key);
+    if (!r){
+      const en = inB ? stB[k] : target(st[k]);
+      r = x.R.rates({...en, def:Math.max(0, en.def * (1 - a.defP/100) - a.defF), res:en.res * (1 - a.resP/100), mvuln:a.mvuln}, 1, {flat:/吟游者/.test((CALC.src(x.u.name)||{}).branch) ? 0 : a.inspire, atkP:a.atkP});
+      const own = 1 + (x.R.Ms.vuln||0)/100, k2 = Math.max(1, (1 + a.vuln/100) / own);   // 脆弱取最高，不和溯光星源的天赋叠加
+      if (k2 > 1) ["N","S","S2","B","C","E","D"].forEach(q => r[q] *= k2), r.O = r.O.map(v => v * k2);
+      x.memo.set(key, r);
+    }
+    return r;
+  };
   // 灼燃：天赋「造成法术伤害时附带 X% 的灼燃损伤」按该干员造成的伤害累积，满 1000 爆发：
   // 1200 元素伤害 + 法抗 −20 持续 10 秒（爆发期间不再累积）；有「足迹」天赋的再按每 X 秒 Y% 攻击力法术伤害算
   const BAR = 1000, BURST = 1200, BURST_T = 10, BURST_RES = 20;
@@ -1044,9 +1068,11 @@ function bossSim(state, scale = 1, capOverride){
   let hp = HP, t = 0, k = 0, kill = null, mateDmg = 0; const dt = 0.1, marks = [];
   while (t < cap - 1e-9 && units.length){
     const inB = t < burstEnd;
-    let step = 0; const part = units.map(x => { const d = x.R.damageSplit((inB ? x.rtB : x.rt)[k], t + pre, t + pre + dt); // 卡西米尔附加真伤不受物理/法术减伤，保留用户指定的全局倍率。
+    let step = 0; const part = units.map(x => { const d = x.R.damageSplit(ratesAt(x, k, inB, t + pre), t + pre, t + pre + dt); // 卡西米尔附加真伤不受物理/法术减伤，保留用户指定的全局倍率。
       d.n = (d.n-d.tn)*st[k].mul + d.tn*trueMul;
       d.s = (d.s-d.ts)*st[k].mul + d.ts*trueMul; d.b = 0;
+      // 秘术师：领袖出现前攒下的攻击能量，一见面就全部打出去
+      if (t === 0 && pre > 0 && x.R.stored) d.n += x.rt[0].H * x.R.stored.k * Math.min(x.R.stored.n, Math.floor(pre / x.R.Fn.interval)) * st[k].mul;
       if (x.R.foot && t < footEnd) d.b += x.R.magicHit(inB ? stB[k] : st[k], x.R.foot.pct, d.s > 0) / x.R.foot.period * dt * st[k].mul;
       step += d.n + d.s + d.b; return d; });
     if (burnOn && !inB){
@@ -1069,16 +1095,17 @@ function bossSim(state, scale = 1, capOverride){
     hp -= step; t += dt;
     while (k < phases.length && hp / HP < phases[k].below){ marks.push({t, label:phases[k].label}); k++; }
   }
-  return {B, HP, HPfull, pre, bursts, burnOn, sumOn, sumDmg, kills, pBu, multi, alive, mate, mateDmg, hidden, def0, res0, mul0, st, phases, units, kill, hpLeft:hp, cap, marks, opts};
+  return {B, HP, HPfull, pre, bursts, burnOn, sumOn, sumDmg, kills, pBu, multi, alive, mate, mateDmg, hidden, def0, res0, mul0, st, phases, units, timed, peak, kill, hpLeft:hp, cap, marks, opts};
 }
 // 干员名下面的小字：伤害类型、攻击力、对领袖（初始阶段）每击伤害；物理没破防时提示只剩 5%
 function bossHitLine(R, en){
-  const one = h => h.floor
+  const one = h => h.type === "heal" ? "治疗" : h.floor
     ? `<span style="color:#e66">攻击 ${f0(h.atk)}，未破防，每击只有 5%（${f0(h.hit)}）</span>`
     : `攻击 ${f0(h.atk)} → 每击 ${f0(h.hit)}`;
+  if (R.typeN === "heal" && !(R.SP && !R.SP.noAttack && R.typeS !== "heal")) return `<div class="muted" style="font-size:11px;line-height:1.3">平时治疗，只有技能造成伤害</div>`;
   const n = R.hitInfo(en, false), s = R.SP && !R.SP.noAttack ? R.hitInfo(en, true) : null;
   const sk = s && (Math.abs(s.atk - n.atk) > 0.5 || s.type !== n.type) ? `；技能 ${s.type !== n.type ? (TYPE_CN[s.type]||s.type) + " " : ""}${one(s)}` : "";
-  return `<div class="muted" style="font-size:11px;line-height:1.3;white-space:normal">${TYPE_CN[n.type]||n.type} · ${one(n)}${sk}</div>`;
+  return `<div class="muted" style="font-size:11px;line-height:1.3;white-space:normal">${n.type === "heal" ? "平时治疗" : `${TYPE_CN[n.type]||n.type} · ${one(n)}`}${sk}</div>`;
 }
 // 输出整体乘以 k 倍后能否在 T 秒内击杀；二分求刚好够用的 k
 function bossNeedScale(state, T){
@@ -1111,7 +1138,7 @@ function renderBoss(state){
     <label style="flex-direction:row;align-items:center;gap:4px" title="${B && !B.hidden ? "该领袖没有隐秘核心形态" : "隐秘核心仅在险境及以上、规程等级5及以上出现"}"><input type="checkbox" data-bs="hidden" ${bs.hidden?"checked":""} ${hasHidden?"":"disabled"}>隐秘核心</label>
     <label>防御（留空=资料值）<input type="number" min="0" step="50" data-bs="def" value="${esc(bs.def??"")}" placeholder="${B ? (bs.hidden&&hasHidden?B.hdef:B.def) : ""}"></label>
     <label>法抗（留空=资料值）<input type="number" min="0" max="100" step="5" data-bs="res" value="${esc(bs.res??"")}" placeholder="${B ? (bs.hidden&&hasHidden?B.hres:B.res) : ""}"></label>
-    <label title="${multi ? "猜测：PRTS 的生命值是 4 人都存活时的数值，每少 1 人减 25%" : "只有联合模拟（标准/险境/绝境/终极）是 4 人一起打"}">存活玩家<select data-bs="alive" ${multi?"":"disabled"}>${[4,3,2,1].map(n => `<option value="${n}"${n === alive ? " selected" : ""}>${n} 人（生命 ×${n*25}%）</option>`).join("")}</select></label>
+    <label title="${multi ? "PRTS：联合模拟中领袖生命值 = 单人数值 ×（存活人数 + 1%），有人淘汰后领袖生命值会变少" : "只有联合模拟（标准/险境/绝境/终极）是 4 人一起打"}">存活玩家<select data-bs="alive" ${multi?"":"disabled"}>${[4,3,2,1].map(n => `<option value="${n}"${n === alive ? " selected" : ""}>${n} 人（生命 ×${n}.01）</option>`).join("")}</select></label>
     <label title="其他存活玩家每人的输出，按你阵容的百分比估算（100 = 和你一样）。队友输出低，就要你补上">队友平均输出（你的 %）<input type="number" min="0" step="10" data-bs="mate" value="${bs.mate ?? 100}" ${multi && alive > 1 ? "" : "disabled"}></label>
     <label title="领袖召唤的小怪（如胄的无人机）在战斗中被击倒的速度。【莱塔尼亚】盟约每击倒一个就召唤「一个小节」（6 人时有概率改为「一个乐部」，乐部在场时莱塔尼亚干员攻速 +20，可叠加），装「莱塔尼亚小鼓」的干员回复 2 技力">小怪被击倒（个 / 10 秒）<input type="number" min="0" step="0.5" data-bs="kills" value="${bs.kills ?? 0}"></label>
     <label title="回合开始到领袖出现之间的秒数。这段时间技力照常从初始技力回复，伤害从领袖出现才开始算。默认 0：实测塔露拉（初始技力 38、需要 45）在领袖出现后第 7 秒开技能，说明技力从领袖出现时开始回复">领袖出现前（秒）<input type="number" min="0" step="1" data-bs="pre" value="${bs.pre ?? 0}"></label>
@@ -1128,7 +1155,7 @@ function renderBoss(state){
     ? `<div><b>${fmtT(R.kill)}</b><span>击杀时间</span></div>`
     : `<div><b style="color:#e66">${R.units.length ? `>${R.cap}秒` : "—"}</b><span>${R.units.length ? `未击杀，剩余 ${f0(R.hpLeft)}（${(R.hpLeft/R.HP*100).toFixed(1)}%）` : "场上没有输出干员"}</span></div>`;
   html += `<div class="big" style="margin:8px 0"><img src="${bossAvatar(B.name)}" alt="" style="width:62px;height:62px;border-radius:8px;border:2px solid ${R.hidden?"#ff9a9a":"var(--line)"}">${big}
-    <div><b>${f0(R.HP)}</b><span>生命值${R.hidden?"（隐秘核心）":""}${R.multi && R.alive < 4 ? `（${R.alive} 人存活 ×${R.alive*25}%）` : ""}</span></div>
+    <div><b>${f0(R.HP)}</b><span>生命值${R.hidden?"（隐秘核心）":""}${R.multi ? `（${R.alive} 人存活，单人数值 ${f0(R.HPfull)} ×${R.alive}.01）` : ""}</span></div>
     <div><b>${f0(R.def0)} / ${f0(R.res0)}</b><span>防御 / 法抗</span></div>
     <div><b>${f0(total / (R.kill || R.cap))}</b><span>${R.mateDmg ? "你的" : ""}平均有效 DPS</span></div>
     ${R.mateDmg ? `<div><b>${f0((total + R.mateDmg) / (R.kill || R.cap))}</b><span>全队（${R.alive} 人）DPS</span></div>` : ""}</div>`;
@@ -1140,6 +1167,9 @@ function renderBoss(state){
     html += `<div class="verdict ${V.cls}"><b>${V.head}</b> ${V.text}<div style="margin-top:3px">${need}</div></div>`;
   }
   if (R.burnOn) html += `<div class="muted" style="font-size:12px">灼燃爆发：${R.bursts.length ? R.bursts.filter(b => R.kill == null || b <= R.kill).map(b => `第 ${b.toFixed(1)} 秒`).join("、") : "未触发"}（每次 1200 元素伤害、法抗 −20 持续 10 秒）</div>`;
+  const KN = {vuln:"敌人受到的伤害", mvuln:"敌人受到的法术伤害", defP:"敌人防御", defF:"敌人防御", resP:"敌人法抗", inspire:"鼓舞：全队攻击力", atkP:"队友攻击力"};
+  if (R.timed.length) html += `<div class="muted" style="font-size:12px">限时效果（按技能开启时间计入）：${R.timed.map(x => `${esc(x.who)} ${KN[x.k]}${/^(def|res)/.test(x.k) ? "−" : "+"}${f0(x.v)}${/^(inspire|defF)$/.test(x.k) ? "" : "%"}${x.one ? "（只给 1 名随机队友，按平均算）" : ""}`).join("；")}</div>`;
+  if (R.peak && R.peak.v > 3e5) html += `<div class="note">注意：领袖单次最多承受 30 万伤害，超过的那一击不会造成伤害。${esc(R.peak.name)} 的单次伤害约 ${f0(R.peak.v)}，模拟没有扣掉这部分。</div>`;
   if (R.phases.length) html += `<div class="muted" style="font-size:12px">阶段：${R.phases.map(p => {
       const m = R.marks.find(x => x.label === p.label);
       return `${esc(p.label)} → ${m ? `第 ${m.t.toFixed(1)} 秒触发` : "未触发"}`; }).join("；")}</div>`;
@@ -1154,7 +1184,7 @@ function renderBoss(state){
   const notes = [B.note, R.hidden && B.hiddenNote].filter(Boolean);
   html += `<details style="margin-top:6px"><summary>领袖能力（PRTS）</summary><ul style="font-size:12px">${B.abilities.map(a => `<li>${esc(a)}</li>`).join("")}</ul></details>
     ${notes.length ? `<div class="note" style="margin-top:6px">${notes.map(esc).join("<br>")}</div>` : ""}
-    <div class="muted" style="font-size:12px;margin-top:6px">单体目标、全程可攻击；技能从回合开始按初始技力 + 自然回复循环，「领袖出现前」那几秒的技力也算上，伤害从领袖出现开始计。干员名下是对初始阶段的单次攻击：物理每击 = 攻击 − 防御、法术每击 = 攻击 ×（1 − 法抗%），都至少为攻击力的 5%（游戏的保底伤害），再乘伤害倍率和领袖减伤。物理和法术减伤不作用于真实伤害。未计入敌方召唤物、伤害传递、茧的闪避、无敌和转阶段时间。生命值取自 PRTS「敌方资料」${R.multi ? "（联合模拟按 4 人存活计，少 1 人减 25%，这是推测）" : ""}，防御/法抗取自敌人页面及活动专属修正（各难度可能另有加成，可手动覆盖）。</div>`;
+    <div class="muted" style="font-size:12px;margin-top:6px">单体目标、全程可攻击；技能从回合开始按初始技力 + 自然回复循环，「领袖出现前」那几秒的技力也算上，伤害从领袖出现开始计。干员名下是对初始阶段的单次攻击：物理每击 = 攻击 − 防御、法术每击 = 攻击 ×（1 − 法抗%），都至少为攻击力的 5%（游戏的保底伤害），再乘伤害倍率和领袖减伤。物理和法术减伤不作用于真实伤害。未计入敌方召唤物、伤害传递、茧的闪避、无敌和转阶段时间。生命值取自 PRTS「敌方资料」${R.multi ? "（联合模拟再乘「存活人数 + 1%」）" : ""}，防御/法抗取自敌人页面及活动专属修正（各难度可能另有加成，可手动覆盖）。</div>`;
   $("bossBox").innerHTML = html;
 }
 
@@ -1294,7 +1324,8 @@ const RULES_HTML = `
   <li>收录 PRTS「敌方资料」中的全部 10 个领袖；假想敌：胄/铳/管/械/茧/鳍 有隐秘核心形态（险境及以上、规程等级 5 及以上，生命值为红色数值）。</li>
   <li>生命值按所选难度/规程等级取表；防御/法抗取自敌人页面级别数据，可手动覆盖。</li>
   <li>按 0.1 秒步长累计全场干员伤害直到领袖生命归零；生命阈值类机制（如萨米的意志 50% 以下减伤 60%、阿利斯泰尔 50% 以下防御翻倍法抗+45、胄 20% 以下减伤 50%）在触发后持续生效。</li>
-  <li><b>联合模拟的人数</b>（推测）：标准/险境/绝境/终极模拟是 4 人一起打同一个领袖。模拟器假设 PRTS 的生命值是 4 人都存活时的数值，每少 1 名存活玩家减 25%。队友的伤害按「队友平均输出（你的 %）」估算：100% 表示每个队友和你打得一样多，这时存活人数不影响击杀时间；队友输出低，剩下的就要你补上，判定里的「需要你的输出达到现在的 ×N」就是在队友输出不变时你要达到的倍率。极速模拟和规程等级是单人模式，不受影响。</li>
+  <li><b>联合模拟的人数</b>：标准/险境/绝境/终极模拟是 4 人一起打同一个领袖。按 PRTS，领袖生命值 = 单人数值 ×（存活人数 + 1%），4 人都在就是 4.01 倍，每淘汰 1 人少 1 份。队友的伤害按「队友平均输出（你的 %）」估算：100% 表示每个队友和你打得一样多，这时存活人数几乎不影响击杀时间；队友输出低，剩下的就要你补上，判定里的「需要你的输出达到现在的 ×N」就是在队友输出不变时你要达到的倍率。极速模拟和规程等级是单人模式，不受影响。</li>
+  <li><b>技能怎么算</b>：持续伤害（场地、中毒、浮游单元）、连击、弹药、第二次开启的加强、持续时间无限的技能都按时间算；几率触发的按期望值；给敌人的减防、减抗、易伤和给队友的鼓舞只在技能开着的时候生效，同类取最高。需要特定条件的加成默认不勾，在干员详情里可以自己勾上。没算进去的部分会在干员详情里写「未计入」。</li>
   <li><b>能否通过</b>：PRTS 记载领袖轮作战时长上限 120 秒（所有模式相同），计时结束后战斗继续，但每超时 1 秒扣 1 点目标生命值（所有玩家剩余目标生命值合并）。模拟器据此判定：限时内击杀 = 完美；超时秒数 &lt; 剩余目标生命值 = 能过但扣血；否则失败。“需要 ×k 倍”是把全队输出整体放大后二分求出的倍率，考虑了技能节奏和阶段减伤。</li>
   <li><b>回合模拟</b>：回合时限取自 PRTS（1～2 回合 45 秒、3～5 回合 55 秒、6 回合 70 秒、7～8 回合 85 秒、9～10 回合 95 秒、11～13 回合 115 秒）。敌人池为当前赛季「规程」的战术特训敌人（按类别），属性取自敌人页面；2024 模板来自第一期「敌人一览」的回合详情（敌人组与现赛季不同，只作参考）。全队输出按时间分给各种敌人，总用时与时限比较；空中敌人只计远程位干员（及特性写明可远程攻击的近战位）的输出；输出不足时按“先打最快能打死的”估算漏怪数，每只扣 1 点目标生命值（每回合最多 10）。不模拟出怪节奏、走位、阻挡、分路和敌人技能。</li>
   <li><b>简洁 / 完整</b>：战场右上角切换。简洁版只显示头像和盟约汇总（已激活的、差 1~2 人的），点头像回到完整版并打开该干员明细。<b>阵容库</b>（顶部按钮 / 手机底栏）用简洁版列出所有保存的阵容，可直接载入或删除。</li>
@@ -1360,7 +1391,7 @@ function recoLongTerm(state, maxTier){
   S.field.slice(0, fieldCap()).forEach((u,i) => {
     if (!u) return;
     const pos = {zone:"field", idx:i}, R = CALC.evaluate(u, pos, ctx);
-    if (R.error || R.typeN === "heal") return;
+    if (R.error || R.heal) return;
     units.push({u, i, pos, base:R.avg});
   });
   const items = D.equipment.filter(e => !isOneTime(e) && !COMBO_RESULTS.has(e.name) && !RULE_LT.has(e.name) && e.tier <= maxTier);
@@ -1514,7 +1545,7 @@ function buildReco(state){
   }
   if (T("拟态物质")){
     const ctx = ctxFor(state);
-    const c = units.filter(x => x.zone === "field" && !isWild(x.u)).map(x => { const R = CALC.evaluate(x.u, {zone:"field", idx:x.i}, ctx); return {x, v:R.error || R.typeN === "heal" ? 0 : R.avg}; }).sort((a,b) => b.v - a.v)[0];
+    const c = units.filter(x => x.zone === "field" && !isWild(x.u)).map(x => { const R = CALC.evaluate(x.u, {zone:"field", idx:x.i}, ctx); return {x, v:R.error || R.heal ? 0 : R.avg}; }).sort((a,b) => b.v - a.v)[0];
     ot.push(row(eqTag("拟态物质"), `${c ? opChip(c.x) : ""}<span class="why">给你已有 ≥2 名同名的干员（再得 1 名）；模拟器不记副本数，图中为当前输出最高者</span>`));
   }
   if (T("信标")){
@@ -1595,7 +1626,7 @@ function opFeatures(){
       const f = {name:o.name, tier:TIERS.indexOf(o.tier), cls:src && src.cls, pos:src && src.pos,
         heal:false, dmg:0, boss:0, magic:false, iv:9, known:!R.error};
       if (!R.error){
-        f.heal = R.typeN === "heal";
+        f.heal = R.heal;
         if (!f.heal){ f.dmg = R.avg; f.magic = R.typeN === "magic"; f.iv = R.Fn.interval; }
         if (ctxB && !f.heal){ const RB = CALC.evaluate(u, pos, ctxB); if (!RB.error) f.boss = RB.avg; }
       }
