@@ -49,6 +49,7 @@ const norm = text => text.replace(/％/g, "%").replace(/\+\+/g, "+").replace(/�
   .replace(/(^|[；，])\s*在(?:集成战略|生息演算|【(?!卫戍协议)[^】]*(?:之树|无终奇语|树海|战略|演算)[^】]*】)中?[，,][^；]*/g, "$1");
 // 技能文本里只在特定条件下才有的部分：蓄力额外效果、第二次使用、按攻击次数增加目标，另行处理
 const skillText = d => norm(d).replace(/[，]?机动盾牌防御力\+\d+%/g, "").replace(/[；\s]*蓄力(?:额外效果)?[：:].*$/, "")
+  .replace(/樱桃三号停止攻击[^；]*/g, "").replace(/自身的援军防御力\+[\d.]+%，?/g, "")
   .replace(/[，；\s]*第二次及以后使用时.*$/, "").replace(/[，]每攻击\d+次后[^；]*/, "");
 const CONDRE = /时|后|期间|每次|每有|每秒|每击倒|每阻挡|首次|若|当|如果|内|阻挡|被击倒|击倒|叠加/;
 const ANGLE_OK = /^<(战斗中|在场\d+名[^>]*|达到\d+层|首次到达\d+层)>/;
@@ -64,8 +65,16 @@ function parseSegment(seg, ctx){
   const out = [];
   let at = 0;   // 正在解析的位置，用来找前面有没有「在场 N 秒后」
   const tmOf = () => { let tm = null; if (ctx.skill) return tm;
-    for (const x of t.slice(0, at).split("；").pop().matchAll(TMRE)){ tm = tm || {}; if (x[1]) tm.from = +x[1]; else if (x[2]) tm.until = +x[2]; else tm.cast = 1; } return tm; };
-  const push = (m, cond, skillOnly, desc, defOn) => { const it = {m, cond, skillOnly, desc}, tm = tmOf(); if (defOn) it.defOn = defOn;
+    for (const x of t.slice(0, at).split("；").pop().matchAll(TMRE)){ tm = tm || {}; if (x[1]) tm.from = +x[1]; else if (x[2]) tm.until = +x[2]; else tm.cast = 1; } if (inLast(at)) (tm = tm || {}).until = +lx[1]; return tm; };
+  // 「每在场上停留 N 秒，X+v，最多叠加 k 次」「部署后每秒 X+v（最多叠加 k 次）」：到时间才多一层
+  const sx = ctx.skill ? null : /每在场上停留([\d.]+)秒[^；]*?最多(?:可以|可)?叠加(\d+)[次层]/.exec(t), gx = ctx.skill ? null : /部署后每秒[^；]*?（最多叠加(\d+)次）/.exec(t);
+  const steps = sx ? Array.from({length:+sx[2]}, (_, j) => [sx[1]*(j+1), 1]) : gx ? [0,1,2,3].map(j => [gx[1]*(j+.6)/4, 1/4]) : null, stepAt = sx || gx;
+  const inStep = i => !!steps && i >= stepAt.index && i < stepAt.index + stepAt[0].length;
+  // 「部署后 X+v，持续 N 秒」
+  const lx = ctx.skill ? null : /部署(?:后|时)(?!每)[^；]*?持续([\d.]+)秒/.exec(t), inLast = i => !!lx && i > lx.index && i < lx.index + lx[0].length;
+  const push = (m, cond, skillOnly, desc, defOn) => {
+    if (inStep(at)){ steps.forEach(([from, k], j) => { const mm = emptyMods(); ["atkP","atkF","hpP","hpF","defP","defF","res","aspd"].forEach(q => mm[q] = m[q] * k); out.push({m:mm, cond, skillOnly, tm:{from}, desc:j ? "" : desc + (sx ? `（每 ${sx[1]} 秒一层，最多 ${sx[2]} 层，按时间逐层计入）` : "（逐秒叠加）")}); }); return; }
+    const it = {m, cond, skillOnly, desc}, tm = tmOf(); if (defOn) it.defOn = defOn;
     if (tm){ it.tm = tm; it.desc += tm.from ? `（第 ${tm.from} 秒起）` : tm.until ? `（前 ${tm.until} 秒）` : "（第一次开技能后）"; } out.push(it); };
   // 「每次攻击时/后 +X，最多叠加 N 次」：打领袖时一直打同一个目标，几秒就叠满，默认按叠满算
   const atkStack = (idx, cond, st) => cond && st.mul > 1 && /每次攻击|(?:攻击|治疗)(?:时|后)/.test(t.slice(0, idx).split(/[；]/).pop()) ? "stack" : false;
@@ -99,6 +108,7 @@ function parseSegment(seg, ctx){
       const af = t.slice(idx+len, idx+len+30);
       return /^[^，；]*?(最多|至多|最高)/.test(af) || /^（在\d+秒内衰减/.test(af) || /^，(?:最多|至多)(?:可以|可)?叠加/.test(af);
     }
+    if (sx && inStep(idx) || inLast(idx)) return false;
     if (/^攻击(?:敌人)?时$/.test(prefixOf(idx).split(/[，；。]/).pop().trim())) return false;
     const last = t.slice(0, idx).split(/[，；]/).pop();
     const p = (/^\s*在场时/.test(last) ? last.replace(/^\s*在场时/, "") : prefixOf(idx)).replace(TMRE, "");
@@ -118,9 +128,9 @@ function parseSegment(seg, ctx){
     return {mul:1, note:""};
   };
   const skillOnlyAt = idx => /技能期间|技能持续期间|处于技能期间/.test(prefixOf(idx));
-  const enemySubj = idx => { const p = prefixOf(idx); const c = p.split(/[，；]/).pop(); return /敌人(?!时)|敌方单位|使其|目标(?!数)/.test(c.replace(/攻击[^，；]*?(?:敌人|目标)时/, "")); };
+  const enemySubj = idx => { const p = prefixOf(idx); const c = p.split(/[，；\s]/).pop(); return /敌人(?!时)|敌方单位|使其|目标(?!数)/.test(c.replace(/攻击[^，；]*?(?:敌人|目标)时/, "")); };
   // 技能里写明给别人的加成（我方单位、友方干员…）不算在自己身上
-  const others = idx => ctx.skill && /我方|友方|干员/.test(clauseOf(idx)) && !/自身|获得以下状态/.test(clauseOf(idx));
+  const others = idx => !ctx.skill && /使一名[^，；]*单位/.test(clauseOf(idx)) || ctx.skill && /我方|友方|干员/.test(clauseOf(idx)) && !/自身|获得以下状态/.test(clauseOf(idx));
   // --- 属性加减 ---
   scan(/(基础攻击力|基础生命上限|攻击力|生命值|生命上限|最大生命值|生命力|防御力)((?:(?:和|、|及)(?:攻击力|生命值|生命上限|防御力|基础生命上限))*)各?\s*(?:([+\-])|提升|提高|增加)(?!至)\s*([\d.]+)(%?)/g, m => {
     if (/无视[^，；]{0,6}$/.test(t.slice(0, m.index))) return;
@@ -308,7 +318,7 @@ const SKFIX = {
   "历阵锐枪芬#1": p => { p.openT = p.openT || p.dur; },
   "黑键#1": (p,n) => { p.burstAll = true; p.burst = n(/攻击力(\d+)%/); p.burstType = "法术"; plain(p); p.todo = "消耗储存能量多召唤的残影（按每次 1 个计）"; },
   "艾雅法拉#0": (p,n) => { p.second = {atkP:n(/追加攻击力\+(\d+)%/)}; },
-  "艾雅法拉#1": (p,n) => { p.team = [{k:"resP", v:n(/法术抗性-(\d+)%/), dur:n(/(\d+)秒内法术抗性/)}]; },
+  "艾雅法拉#1": (p,n) => { if (/周围的敌人受到一半的爆炸伤害/.test(p.desc)) p.chain = {max:99, pct:p.hitScale/2, type:"法术"}; p.team = [{k:"resP", v:n(/法术抗性-(\d+)%/), dur:n(/(\d+)秒内法术抗性/)}]; },
   "维伊#1": (p,n) => { p.dropText = /至多叠加/; const k = n(/至多叠加(\d+)层/), a = n(/攻击力\+(\d+)%/), v = n(/攻击速度\+(\d+)/); p.mods = M_({atkP:a*k, aspd:v*k}); p.modsDesc = `按叠满 ${k} 层：攻击力+${a*k}%、攻速+${v*k}`; p.keepItv = n(/小幅缩短\(-([\d.]+)\)/); p.mods.itv = -p.keepItv; },
   "温蒂#2": (p,n) => { p.burstAll = true; p.burst = n(/攻击力(\d+)%/); p.burstType = "法术"; plain(p); },
   "余#1": p => { p.hitScale = 100; p.type = "法术"; },
@@ -325,9 +335,13 @@ const SKFIX = {
   "白铁#1": p => { p.todo = "支援装置给队友的回技力"; },
   "白铁#2": p => { p.todo = "支援装置的群体伤害"; },
   "W#2": (p,n) => { p.delay = 3; p.burstT = 3; p.burst = n(/攻击力(\d+)%/); p.burstType = "物理"; plain(p); },
-  "赫德雷#2": (p,n) => { plain(p); p.mods = M_({dot:[{flat:n(/每秒受到(\d+)点真实/), type:"true"}]}); p.modsDesc = "目标每秒受到真实伤害"; },
+  "赫德雷#2": p => plain(p),
   "仇白#0": (p,n) => { p.keepC = true; p.delay = 2.5; p.burstAll = true; p.burst = n(/攻击力(\d+)%/); p.burstType = "法术"; plain(p); },
-  "仇白#1": (p,n) => { p.burst = n(/攻击力(\d+)%的法术/); p.burstType = "法术"; plain(p); p.endHit = [{pct:n(/攻击力(\d+)%的物理/), n:1, type:"物理"}]; },
+  "真言#1": (p,n) => { p.chain = {max:n(/其他(\d+)名敌人造成攻击力/), pct:n(/其他\d+名敌人造成攻击力(\d+)%/), type:"法术"}; },
+  "空弦#0": (p,n) => { p.chain = {max:n(/最多(\d+)名其他敌人/), pct:n(/其他敌人造成攻击力(\d+)%/), type:"物理"}; },
+  "维娜·维多利亚#0": (p,n) => { p.chain = {max:99, pct:n(/额外造成相当于攻击力(\d+)%的真实/), type:"真实"}; },
+  "隐德来希#1": p => { p.periodAoe = true; },
+  "仇白#1": (p,n) => { p.burstAll = true; p.burst = n(/攻击力(\d+)%的法术/); p.burstType = "法术"; plain(p); p.endHit = [{pct:n(/攻击力(\d+)%的物理/), n:1, type:"物理"}]; },
   "异客#2": (p,n) => { plain(p); p.over = [{pct:n(/以(\d+)%的攻击力/), type:"", dur:n(/持续(\d+)秒/), every:n(/每([\d.]+)秒/)}]; },
   "安洁莉娜#1": p => { p.noN = true; }, "安洁莉娜#2": p => { p.noN = true; },
   "怒潮凛冬#1": (p,n) => { p.second = {atkP:n(/攻击力\+(\d+)%/), inf:true}; },
@@ -389,10 +403,10 @@ const SKFIX = {
 // 天赋里给全队的加成。FACTION 是不在盟约里的势力 / 队伍
 const FACTION = {
   "深海猎人":["幽灵鲨","归溟幽灵鲨","斯卡蒂","浊心斯卡蒂","歌蕾蒂娅","乌尔比安","安哲拉"],
-  "米诺斯":["帕拉斯","摆渡人"], "乌萨斯学生自治团":["真理","烈夏","怒潮凛冬"],
+  "米诺斯":["帕拉斯","摆渡人"], "乌萨斯学生自治团":["真理","烈夏","怒潮凛冬"], "拉特兰":["空弦","蕾缪安"],
 };
 // 每次攻击（或那一下）打到范围内所有敌人的技能
-const ALLHIT = new Set(["镜匠#0","温蒂#1","灵知#1","W#1","寒檀#1","圣聆初雪#2","塔露拉#0","机械师#0","机械师#2","烛煌#2"]);
+const ALLHIT = new Set(["镜匠#0","温蒂#1","灵知#1","W#1","寒檀#1","圣聆初雪#2","塔露拉#0","机械师#0","机械师#2","烛煌#2","霍尔海雅#2","凛御银灰#2"]);
 // 近战干员里技能可以打空中敌人的（PRTS 备注「可对空」）
 const AIRSKILL = new Set(["忍冬#1","玛恩纳#2","艾丽妮#2","老鲤#1","锏#2","焰尾#1","凛御银灰#1","凛御银灰#2","车尔尼#1"]);
 const inGroup = (o, s, g) => CLASSES.includes(g) ? s.cls === g : FACTION[g] ? FACTION[g].includes(o.name) : (o.bonds||[]).includes(g);
@@ -419,6 +433,7 @@ function teamAuras(tt, o, s, field, foe){
     const w = t.match(/四名【岁】干员时所有干员攻击力\+(\d+)%且(\d+)秒获得1点技力/);
     if (w && (field||[]).filter(v => (globalThis.DATA?.operators||[]).find(x => x.name === v.name)?.bonds.includes("岁")).length >= 4) add(w, {atkP:+w[1], spRegen:1/w[2]});
   }
+  if (s.cls === "术师" && (m = t.match(/随机选择一名在场的【术师】干员，自身和其的攻击力\+(\d+)%/))){ const n = (field||[]).filter(v => (src(v.name)||{}).cls === "术师").length; add([m[0] + `（${n} 名术师平均）`], {atkP:Math.round(m[1]/n*10)/10}); }
   if ((m = t.match(/重构体周围友方单位的攻击力\+([\d.]+)%/))) add(m, {atkP:+m[1]}, "aura");
   return out;
 }
@@ -434,7 +449,7 @@ function parseSkill(sk, rank, who, idx, tal, s){
   if (/改为治疗|治疗友方/.test(d) || (s && s.branch === "护佑者" && sk.sp)) p.heal = true;
   let m;
   if ((m = d.match(/(?:立即|开启技能时|技能开启时|开启时)[^；]*?造成[^；]*?攻击力\s*([\d.]+)%\s*的?(?:范围|群体)?(物理|法术|真实)?伤害/)) && !/每秒|每次/.test(m[0])){
-    p.burst = +m[1]; p.burstAll = /所有敌人|范围内/.test(m[0]); if (m[2]) p.burstType = m[2];
+    p.burst = +m[1]; p.burstAll = /所有敌人|范围内|周围四格敌人/.test(m[0]); if (m[2]) p.burstType = m[2];
   }
   // “受到的物理与法术伤害”指承伤或易伤，不代表输出类型；“额外造成 X% 伤害”由 parseSegment 计为附加伤害
   const rest = (p.burst ? d.replace(m[0], "") : d)
@@ -457,7 +472,9 @@ function parseSkill(sk, rank, who, idx, tal, s){
     p.hits = toN(m[1]||m[2]||m[3]||m[4]);
   if ((m = rest.match(/(?:同时攻击|攻击范围内至多|可以攻击)\s*(\d+|两|三|四|五)\s*(?:个|名)?(?:目标|敌人|敌方单位)/))) p.targets = toN(m[1]);
   if ((m = rest.match(/(?:攻击对|对(?:前方|周围)[^，；]{0,3}?(?:最多)?|攻击周围最多|周围的)\s*(\d+|两|三|四|五)\s*[个名](?:地面)?(?:目标|敌人)/)) && !p.heal) p.targets = toN(m[1]);
-  if (who && ALLHIT.has(who+"#"+idx) || /同时攻击阻挡的所有敌人/.test(rest)) p.targets = 99;
+  if (who && ALLHIT.has(who+"#"+idx) || /同时攻击阻挡的所有敌人|攻击所有阻挡的敌人/.test(rest) && who !== "塔露拉") p.targets = 99;
+  if ((m = rest.match(/持续锁定(\d+)个敌人/))) p.targets = +m[1];
+  if ((m = rest.match(/穿过(\d+)个目标/))) p.targets = +m[1];
   if (who && AIRSKILL.has(who+"#"+idx)) p.air = true;
   if ((m = d.match(/技能结束后(?:干员|自身)晕眩(\d+)秒/))) p.stun = +m[1];
   if ((m = rest.match(/攻击目标数\s*\+\s*(\d+)|额外攻击\s*(\d+|一|两|三)\s*(?:个|名)(?:目标|敌人)/))) p.targets = 1 + toN(m[1]||m[2]);
@@ -599,6 +616,9 @@ function unitEffects(u, pos, ctx){
       return false;
     }});
   });
+  list.forEach(r => { const m = r.key === "bond:卡西米尔#0" && r.text.match(/每次有干员部署时【卡西米尔】干员攻击力\+([\d.]+)%（至多\+([\d.]+)%）/); if (!m) return;
+    const n = (ctx.field||[]).length, v = Math.min(+m[2], m[1]*n); r.cond = r.defOn = false;
+    r.items = [{m:M_({atkP:v}), cond:false, skillOnly:false, desc:`攻击力+${Math.round(v*100)/100}%（开场部署 ${n} 名干员，每名 +${m[1]}%，上限 ${m[2]}%）`}]; });
   list.forEach(r => { if (/^bond:莱塔尼亚#/.test(r.key) && /一个乐部/.test(r.text)) r.items = r.items.filter(it => !it.m.aspd); });
   for (let i = list.length - 1; i >= 0; i--) if (!list[i].items.length) list.splice(i, 1);
   // 1.4 领袖模拟：小怪被击倒带来的效果（平均值）
@@ -627,7 +647,13 @@ function unitEffects(u, pos, ctx){
     const cv = tt.match(/范围内寒冷的敌人受到(\d+)%的脆弱|生命少于40%时，令其获得(\d+)%的脆弱|被停顿的敌人[^；]*?(\d+)%的脆弱/);
     if (cv){ const x = +(cv[1]||cv[2]||cv[3]); list.push({key:"foe:"+v.name, src:`天赋（${v.name}）`, text:cv[0], items:[{m:M_({vuln:x}), cond:true, skillOnly:false, desc:`敌人受到的伤害 +${x}%`}], cond:true, defOn:false});
       if (/冻结的敌人脆弱效果提升至2倍/.test(tt)) list.push({key:"foe:"+v.name+"#ice", src:`天赋（${v.name}）`, text:"范围内冻结的敌人脆弱效果提升至2倍", items:[{m:M_({vuln:2*x}), cond:true, skillOnly:false, desc:`敌人受到的伤害 +${2*x}%（被冻结时，和寒冷取高的）`}], cond:true, defOn:false}); }
-    if (vv) foe("foe:"+v.name, vv[0], {vuln:+vv[2]}, `敌人受到的伤害 +${vv[2]}%（停留 7 秒后）`);
+    if (vv){ const T = +(vv[0].match(/停留超过(\d+)秒/)||[0,7])[1] + (F && F.pre || 0);
+      list.push({key:"foe:"+v.name, src:`天赋（${v.name}）`, text:vv[0], cond:true, defOn:"enemy", items:[{m:M_({vuln:+vv[1]}), tm:{until:T}, desc:`敌人受到的伤害 +${vv[1]}%`}, {m:M_({vuln:+vv[2]}), tm:{from:T}, desc:`停留 ${T - (F && F.pre || 0)} 秒后 +${vv[2]}%`}].map(x => ({cond:true, defOn:"enemy", skillOnly:false, ...x}))}); }
+    const wanted = tt.match(/精英或领袖敌人在拉特兰干员的攻击范围内停留超过(\d+)秒后被通缉，受到拉特兰干员的攻击时伤害提升(\d+)%/);
+    if (wanted && ctx.foe !== "普通" && FACTION["拉特兰"].includes(u.name)) list.push({key:"foe:"+v.name, src:`天赋（${v.name}）`, text:wanted[0], cond:true, defOn:"enemy", items:[{m:M_({dmg:[1 + wanted[2]/100]}), tm:{from:+wanted[1] + (F && F.pre || 0)}, cond:true, defOn:"enemy", skillOnly:false, desc:`被通缉的敌人受到的伤害 +${wanted[2]}%（停留 ${wanted[1]} 秒后）`}]});
+    const nb = v.name !== u.name && subLayers(v.elite && vo.trait_elite || vo.trait || "", 0).match(/部署时【([^】]+)】盟约每叠加(\d+)层，使自身及周围四格的干员(攻击速度|攻击力)\+(\d+)%?，持续(\d+)秒/);
+    if (nb){ const k = Math.floor((ctx.layersOf(nb[1])||0) / nb[2]) * nb[4], ak = nb[3] === "攻击力";
+      if (k > 0) list.push({key:"team:"+v.name+"#t", src:`队友特质（${v.name}）`, text:nb[0], cond:true, defOn:"aura", items:[{m:M_(ak ? {atkP:k} : {aspd:k}), tm:{until:+nb[5]}, cond:true, defOn:"aura", skillOnly:false, desc:`${ak ? "攻击力" : "攻速"}+${k}${ak ? "%" : ""}（前 ${nb[5]} 秒）`}]}); }
   });
   // 2. 装备（基础效果）
   u.equips.filter(Boolean).forEach((e, i) => {
@@ -695,6 +721,14 @@ function unitEffects(u, pos, ctx){
     const g = /^tal:/.test(list[i].key) && list[i].text.match(/所有(?:友方)?【([^】]+)】(?:职业)?干员/);
     if (g && (CLASSES.includes(g[1]) || FACTION[g[1]] || g[1] === "罗德岛") && !inGroup(o, s, g[1])) list.splice(i, 1);
   }
+  // 取决于场上人数的天赋
+  const F0 = ctx.field || [], fixRow = (re, fn) => list.forEach(x => { if (/^tal:/.test(x.key) && re.test(x.text)) fn(x); });
+  const setOn = (x, d) => { x.defOn = d; x.items.forEach(it => { it.cond = x.cond = !!d; it.defOn = d; }); };
+  fixRow(/随机选择一名在场的【术师】干员/, x => { if (F0.some(v => (src(v.name)||{}).cls === "术师")) setOn(x, false); });
+  fixRow(/^携带可露希尔时/, x => setOn(x, false));
+  fixRow(/此范围内每个友方单位使维娜攻击力\+/, x => { const n = Math.min(2, F0.length - 1); if (n > 0){ x.items = x.items.map(it => ({...it, m:{...it.m, atkP:it.m.atkP*n}, desc:`攻击力+${it.m.atkP*n}%（按周围 ${n} 名队友）`})); setOn(x, "aura"); } });
+  fixRow(/^精英或领袖敌人在拉特兰干员/, x => { x.items = []; });   // 和队友一起按 foe: 计
+  for (let i = list.length - 1; i >= 0; i--) if (!list[i].items.length) list.splice(i, 1);
   const allText = Object.values(groups).map(t => t.text).join("；");
   if (/召唤|可以使用一个|小自在|支援装置|造型仪|打字机|结构性原理|蓄水炮/.test(norm(allText)) && !/^(?:塔露拉)$/.test(o.name)) notes.push("未计入召唤物 / 装置本身的伤害。");
   if (/元素伤害|灼燃损伤|神经损伤|凋亡损伤|侵蚀损伤/.test(allText + s.skills.map(x => Object.values(x.lv).map(l => l.d).join()).join()) && o.name !== "塔露拉") notes.push("未计入元素损伤和元素伤害。");
@@ -788,6 +822,7 @@ function evaluate(u, pos, ctx){
   const talT = (eff && eff.talText) || ""; let tm;
   const enabled = (row, it) => {
     const v = conds[row.key];
+    if (ctx.air != null && /攻击空中(?:单位|目标)时/.test(row.text) && it.cond) return !!ctx.air && v !== false;   // 回合模拟知道敌人会不会飞
     return it.cond && !it.defOn ? v === true : v !== false;
   };
   // 技能
@@ -875,6 +910,7 @@ function evaluate(u, pos, ctx){
       M.extra.push({n:1 + n + (SP && (on ? SP.drone : SP.droneN) || 0), pct:dronePct + k, type:"magic"}); }
     if (shock) M.extra.push({n:shock + (on ? shockS : 0), pct:50, type:"phys"});
     if (on && SP && SP.extraT) M.extra = M.extra.map(x => x.tm ? {...x, tm:x.tm + SP.extraT} : x);
+    if (ctx.air && /对空中单位概率提升至100%/.test(talT)) M.prob = M.prob.map(x => x.ign && /^tal:/.test(x.srcKey) ? {...x, q:1} : x);   // 艾丽妮
     // 几率触发：列出所有组合，扣完防御后再取期望
     M.cx = M.prob.reduce((a, x) => a.flatMap(b => [{...b, p:b.p*(1-x.q)}, {p:b.p*x.q, k:b.k*(x.mul||1)*(x.add ? 1 + x.add/(100 + M.atkP) : 1), ign:b.ign + (x.ign||0)}]), [{p:1, k:1, ign:0}]).filter(b => b.p > 0);
     M.ek = M.cx.reduce((a, b) => a + b.p*b.k, 0);
@@ -906,8 +942,9 @@ function evaluate(u, pos, ctx){
   // bo: 限时加成 {flat 鼓舞（固定攻击力）, atkP, aspd, mul 脆弱}
   const rates = (en, nT, bo) => {
     nT = Math.max(1, nT||1); bo = bo || {};
-    const vMul = bo.mul || 1, air = !!en.air, aoeN = aoeTrait ? nT : 1, memo = [];
+    const air = !!en.air, aoeN = aoeTrait ? nT : 1, memo = [];
     const calc1 = P => {
+      const vMul = bo.vuln ? Math.max(1, (1 + bo.vuln/100) / (1 + (P.M.vuln||0)/100)) : 1;   // 脆弱取最高，不和天赋里的脆弱叠加
       const {M, F, on} = P, far = air ? (on ? farS : farK) : 1;
       const perT = on && SP && SP.perT ? SP.perT.atkP * (Math.min(nT, SP.perT.max) - 1) : 0;   // 阿米娅：每多击中一名，攻击力再加
       const A = (F.atk + (bo.flat||0) + (base.atk + M.atkF) * ((bo.atkP||0) + perT)/100 * M.atkMul) * far;
@@ -933,7 +970,7 @@ function evaluate(u, pos, ctx){
         return r;
       }
       const cant = blind && !SP.air, tS = Math.min(nT, Math.max(SP.targets, aoeN)), sc = SP.hitScale * (SP.single && tS === 1 ? SP.single : 1);
-      const attack = () => SP.alt ? (1 - SP.alt.q) * perHit(sc, typeS, tS) * P.hits + SP.alt.q * perHit(SP.alt.scale, typeS, tS) * SP.alt.hits : perHit(sc, typeS, tS) * P.hits;
+      const attack = () => SP.alt ? (1 - SP.alt.q) * perHit(sc, typeS, tS) * P.hits + SP.alt.q * perHit(SP.alt.scale, typeS, tS) * SP.alt.hits : perHit(sc, typeS, tS) * P.hits + (SP.chain && nT > 1 ? one(SP.chain, Math.min(nT - 1, SP.chain.max)) : 0);
       const nAtk = SP.alt ? (1 - SP.alt.q) * P.hits + SP.alt.q * SP.alt.hits : P.hits;
       if (typeS === "heal"){ if (!(healer && !dmgSkill && SP.noAttack)) r.h = attack() / itv; if (SP.charge) r.C = healer && !dmgSkill ? attack() : 0; if (healer && !dmgSkill) r.R = r.h; }
       else if (!cant && !(en.low && SP.noLow)){

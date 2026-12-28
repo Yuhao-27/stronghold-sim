@@ -935,7 +935,7 @@ function calcHTML(u){
     const on = defOff ? (u.conds||{})[r.key] === true : (u.conds||{})[r.key] !== false;
     return `<div class="effrow ${r.cond?"cond":""} ${on?"":"off"}"><input type="checkbox" data-cond="${esc(r.key)}" data-def="${defOff?0:1}" ${on?"checked":""}>
       <div><span class="es">${esc(r.src)}</span>${r.defOn==="enemy"?'<span class="tag-c">敌人减益</span>':r.defOn==="stack"?'<span class="tag-c">按叠满算</span>':r.defOn==="boss"?'<span class="tag-c">打领袖时满足</span>':r.defOn==="pos"?'<span class="tag-c">按身前没人算</span>':r.defOn?'<span class="tag-c">需站在旁边</span>':r.cond?'<span class="tag-c">条件</span>':""} ${esc(r.text)}
-      <div class="ep">${r.items.map(it=>esc(it.desc)+(it.skillOnly?"（技能期间）":"")).join("；")}</div></div></div>`;
+      <div class="ep">${r.items.filter(it=>it.desc).map(it=>esc(it.desc)+(it.skillOnly?"（技能期间）":"")).join("；")}</div></div></div>`;
   }).join("");
   const mn = u.manual || {};
   const man = (k, label) => `<label>${label}<input type="number" data-man="${k}" value="${+mn[k]||0}"></label>`;
@@ -1297,7 +1297,7 @@ function bossSim(state, scale = 1, capOverride, o = {}){
   const pBu = leOn && leR.total >= 6 ? Math.min(1, (30 + 0.1 * leL) / 100) : 0;
   const SUM_LIFE = 100 / 15; // 每秒流失 15% 最大生命，约 6.67 秒
   const SUM_CAP = leOn && leR.total >= 6 ? 20 : 10; // 场上最多同时存在几个
-  const ctx = {...ctxFor(state), horizon:cap + pre, fight:{killRate, leAura: leOn ? 20 * pBu * Math.min(killRate * SUM_LIFE, SUM_CAP) : 0}};
+  const ctx = {...ctxFor(state), horizon:cap + pre, fight:{pre, killRate, leAura: leOn ? 20 * pBu * Math.min(killRate * SUM_LIFE, SUM_CAP) : 0}};
   const units = [], timed = []; let peak = null;
   S.field.slice(0, fieldCap()).forEach((u,i) => {
     if (!u) return;
@@ -1324,8 +1324,7 @@ function bossSim(state, scale = 1, capOverride, o = {}){
     const key = [k, inB, low, ...Object.values(a)].join(); let r = x.memo.get(key);
     if (!r){
       const en = inB ? stB[k] : target(st[k]);
-      const own = 1 + (x.R.Ms.vuln||0)/100, mul = Math.max(1, (1 + a.vuln/100) / own);   // 脆弱取最高，不和溯光星源的天赋叠加
-      r = x.R.rates({...en, low, defX:a.defX, def:Math.max(0, en.def * (1 - a.defP/100) - a.defF), res:en.res * (1 - a.resP/100), mvuln:a.mvuln}, 1, {flat:/吟游者/.test((CALC.src(x.u.name)||{}).branch) ? 0 : a.inspire, atkP:a.atkP, aspd:a.aspd, mul});
+      r = x.R.rates({...en, low, defX:a.defX, def:Math.max(0, en.def * (1 - a.defP/100) - a.defF), res:en.res * (1 - a.resP/100), mvuln:a.mvuln}, 1, {flat:/吟游者/.test((CALC.src(x.u.name)||{}).branch) ? 0 : a.inspire, atkP:a.atkP, aspd:a.aspd, vuln:a.vuln});
       x.memo.set(key, r);
     }
     return r;
@@ -1486,17 +1485,17 @@ function enemyStat(row){
 function roundSim(state){
   const T = roundT(), tg = Math.max(1, +S.calc.targets || 1), byRank = {};
   // 对普通敌人时，「攻击范围内有精英或领袖」这类加成不生效
-  const unitsFor = foe => byRank[foe] || (byRank[foe] = S.field.slice(0, fieldCap()).map((u,i) => u && CALC.evaluate(u, {zone:"field", idx:i}, {...ctxFor(state), horizon:T, foe})).filter(R => R && !R.error && !R.heal));
+  const unitsFor = (foe, air = false) => byRank[foe + (air ? "空" : "")] || (byRank[foe + (air ? "空" : "")] = S.field.slice(0, fieldCap()).map((u,i) => u && CALC.evaluate(u, {zone:"field", idx:i}, {...ctxFor(state), horizon:T, foe, air})).filter(R => R && !R.error && !R.heal));
   const rows = S.round.rows.filter(x => x.n > 0).map(row => {
     const st = enemyStat(row), en = {def:st.def, res:st.res, air:/飞行|空/.test(st.E.move)}, nT = Math.min(tg, row.n);   // 近战位打不到空中敌人（可远程攻击的、技能能对空的除外）
-    const us = unitsFor(st.E.rank === "普通" ? "普通" : "精英"), low = us.some(R => R.SP && R.SP.noLow);
+    const us = unitsFor(st.E.rank === "普通" ? "普通" : "精英", en.air), low = us.some(R => R.SP && R.SP.noLow);
     const all = (n, half) => us.reduce((a,R) => a + R.damageIn(R.rates({...en, low:half}, n), 0, T), 0);
     // 有人不打半血以下的敌人时，上半管和下半管血分开算
     const dps = n => { const a = all(n, false) / T; if (!low) return a; const b = all(n, true) / T; return a > 0 && b > 0 ? 2 / (1/a + 1/b) : 0; };
     const d = dps(nT), one = dps(1), each = d > 0 ? st.hp / d : Infinity;   // 平均每只占用的秒数（含群攻分摊）
     return {row, st, dps:d, sdps:one, each, time: each * row.n, kill1: one > 0 ? st.hp / one : Infinity};
   });
-  const units = unitsFor(Object.keys(byRank)[0] || "精英");
+  const units = unitsFor(/^普通/.test(Object.keys(byRank)[0] || "") ? "普通" : "精英");
   const need = rows.reduce((a,x) => a + x.time, 0), total = rows.reduce((a,x) => a + x.row.n, 0);
   // 输出不够时：按“先打最快能打死的”贪心估算时限内能击倒几只
   let left = T, killed = 0;
@@ -1594,10 +1593,11 @@ const RULES_HTML = `
   <li>等级属性在该精英阶段 1 级与满级之间线性插值，超出满级按满级算。默认不计信赖加成，可在「属性 / DPS」中开启。</li>
   <li>攻击力 = (基础 + 固定加成) × (1 + Σ百分比加成) × Π(攻击力提升至X%)；攻击间隔 = (基础间隔 + 修正) ÷ (攻速/100)，攻速限制 10~600。</li>
   <li>物理伤害 = max(攻击 − 防御, 5%攻击)，法术伤害 = max(攻击 × (1 − 法抗%), 5%攻击)；“伤害提升至X%”同一来源取最大、不同来源相乘；弱点伤害取物理/法术中较高者。</li>
-  <li>DPS 计入直接伤害、额外附加伤害、持续伤害、浮游单元和余震；几率触发按期望算（先扣防御再取平均）。不计其他元素损伤、干员自己的召唤物，以及打在旁边敌人身上的溅射/弹射。治疗技能的数值是治疗量，不算进伤害。</li>
+  <li>DPS 计入直接伤害、额外附加伤害、持续伤害、浮游单元和余震；几率触发按期望算（先扣防御再取平均）。不计其他元素损伤、干员自己的召唤物，以及打在旁边敌人身上的溅射/弹射（技能单独写明倍率的除外）。治疗技能的数值是治疗量，不算进伤害。</li>
   <li>【伊比利亚】的持续伤害最多叠 10 层，按“挂在目标身上、几名【伊比利亚】干员平分”保守估算。【萨尔贡】6 人的流沙要看敌人站位，没有计入。</li>
   <li>技能：取所选技能对应 Rank 的数值。平均 DPS 模拟 x 秒：技能按初始技力 + 自然回复（自动回复 1/秒 + 技力回复加成；攻击回复 1/次攻击），就绪立即释放，不计其他技力变化（受击回复不回复）。每次开技能分别计算：写明「部署后 N 秒内」「在场 N 秒后」「首次开技能后」的加成只在那段时间生效；放完技能后会停手、晕眩或退场的也照算；立即发动、一次打完的技能不再另算一次普攻。领袖击杀模拟里有「领袖出现前（秒）」：回合开始后领袖要过一会儿才出现，这段时间技力照常回复，默认 0 秒（实测：塔露拉「日冕重烈」初始技力 38、需要 45，正好在领袖出现后第 7 秒开技能）。像「日冕重烈」这类停止攻击、每 X 秒召唤一次伤害的技能，按每 X 秒一次计算。弹药类技能（如维伊、机械师）持续时间按弹药数 × 攻击间隔估算。小怪与莱塔尼亚召唤物（领袖击杀模拟）：填「小怪被击倒（个 / 10 秒）」后，每击倒一个，【莱塔尼亚】召唤一个「一个小节」（攻击 450，间隔 3 秒），6 人时按 (30 + 0.1 × 层数)% 概率改为「一个乐部」（攻击 950，间隔 3 秒，每 3 次攻击后二连击）；召唤物攻击力吃莱塔尼亚加成，每秒流失 15% 最大生命，按存活约 6.67 秒、全程打领袖算，伤害按期望值平均；场上最多同时算 10 个（【莱塔尼亚】6 人时 20 个）。每个乐部在场时【莱塔尼亚】干员攻速 +20（可叠加，不含【调和】），按平均在场个数计入；装「莱塔尼亚小鼓」的干员每次击倒回 2 技力，折算成技力回复速度。灼燃（领袖击杀模拟）：天赋写「造成法术伤害时附带 X% 的灼燃损伤」的干员，按自己造成的法术伤害的 X% 累积，满 1000 爆发：1200 元素伤害、法抗 −20 持续 10 秒，爆发期间不累积；塔露拉的「足迹」按爆发后 8 秒内每 0.3 秒 12% 攻击力法术伤害算（假设领袖一直站在足迹上），「停止攻击后法术伤害提升」在技能期间按最高值算。这里用的是普通敌人的灼燃数值，领袖可能有元素抗性，实际可能更低。</li>
-  <li>条件类效果（开启技能时、部署后、叠加、对特定敌人……）默认不计入，在干员明细里勾选即“假设条件已满足”，可叠加的按叠满计算；常驻效果也可取消勾选。</li>
+  <li>条件类效果（开启技能时、叠加、对特定敌人……）默认不计入，在干员明细里勾选即“假设条件已满足”，可叠加的按叠满计算；常驻效果也可取消勾选。写明「部署后……持续 N 秒」的（如【叙拉古】的攻速）只在那段时间算上；「每停留 N 秒叠一层」的（星极、星源、塞雷娅）到时间才多一层。</li>
+  <li>【卡西米尔】「每次有干员部署时攻击力+20%」：按开场时场上每名干员都算部署一次，直到上限；战斗中补上场的不另算。</li>
   <li>盟约效果只对战场上的成员生效；【调和】干员享受已激活核心盟约效果；【精准】3 人时扩展到所有远程干员；【绝技】按精锐状态。【灵巧】的攻速光环（【灵巧】干员及周围格子）对不是【灵巧】的战场干员默认也算上，标着「需站在旁边」，没站在旁边就在干员明细里取消勾选。盟约里写「场上所有敌人」的减益（如【奥术】3 人：敌人每次受到伤害法抗 −1，至多 −32）挂在敌人身上，所有战场干员的伤害都吃得到，默认按叠满算（打领袖时几秒就能叠满），标着「敌人减益」。【乌萨斯】6 人的「阻挡敌人期间敌人每秒受到攻击力 X% 法术伤害」是条件项，在阻挡领袖的那名【乌萨斯】干员明细里勾上。技能或天赋里「每次攻击时/后 +X，最多叠加 N 次」的增益，打领袖时一直攻击同一目标，默认按叠满算，标着「按叠满算」。其他位置相关的光环（周围/身前/两侧）用条件开关或手动加成补充。</li>
 </ul>
 <h3>领袖击杀模拟</h3>
