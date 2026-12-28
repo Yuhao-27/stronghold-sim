@@ -253,8 +253,12 @@ main{display:grid;grid-template-columns:330px minmax(0,1fr) 400px;gap:12px;paddi
 #tip{position:fixed;pointer-events:none;z-index:60;background:#0b1013;border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:340px;font-size:12px;display:none}
 .tabs{display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap}
 .tabs button{padding:4px 12px}
-@media (max-width:760px){.tabs{flex-wrap:nowrap}.tabs button{padding:4px 8px;font-size:13px;flex:1 1 auto;white-space:nowrap}}
+@media (max-width:760px){.tabs{flex-wrap:nowrap}.tabs button{padding:4px 4px;font-size:12px;flex:1 1 auto;white-space:nowrap}}
 .tabs button.on{background:var(--accent2);border-color:var(--accent)}
+.skt{border-collapse:collapse;font-size:12px;width:100%}.skt th,.skt td{padding:4px 7px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.skt th:first-child,.skt td:first-child{text-align:left;position:sticky;left:0;background:var(--panel)}.skt small{color:var(--muted);display:block;font-weight:normal}.skt tr.fin td{font-weight:bold;border-top:2px solid var(--accent)}
+.sks{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.sks>div{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12px}.sks b{display:block;font-size:19px;line-height:1.2}
+.skr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.skr input{width:66px}.skr .muted{font-size:11px}
 .lyr{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);margin-bottom:6px}
 .lyr.act{border-color:#1f6b5a}
 .lyr .ln{font-weight:bold;white-space:nowrap}
@@ -442,7 +446,7 @@ body.bk #toast{bottom:calc(var(--bkh, 120px) + 24px)}
   </section>
 
   <section class="panel" id="bondPanel">
-    <div class="tabs" id="tabs"><button data-tab="bonds" class="on">盟约激活</button><button data-tab="layers">层数设置</button><button data-tab="dps">属性 / DPS</button><button data-tab="plan">对局规划</button></div>
+    <div class="tabs" id="tabs"><button data-tab="bonds" class="on">盟约激活</button><button data-tab="layers">层数设置</button><button data-tab="stack">叠层预估</button><button data-tab="dps">属性 / DPS</button><button data-tab="plan">对局规划</button></div>
     <div id="tab-bonds">
       <h2>盟约激活 <small id="bondSummary"></small>
         <label style="margin-left:auto;font-size:12px;font-weight:normal;display:flex;gap:4px;align-items:center"><input type="checkbox" id="showAll">显示全部</label></h2>
@@ -453,6 +457,10 @@ body.bk #toast{bottom:calc(var(--bkh, 120px) + 24px)}
         <button id="layerReset" style="margin-left:auto;font-size:12px">全部清零</button></h2>
       <div class="muted" style="font-size:12px;margin-bottom:8px">层数会代入盟约效果公式，并用于“每叠加N层”类特质的属性计算。未激活的盟约也可以先填好层数。</div>
       <div id="layerList"></div>
+    </div>
+    <div id="tab-stack" hidden class="calc">
+      <h2>叠层预估 <small>每回合叠多少层，到领袖轮有多少层</small></h2>
+      <div id="stackBox"></div>
     </div>
     <div id="tab-dps" hidden class="calc">
       <h2>属性 / DPS <small>场上干员</small></h2>
@@ -517,6 +525,7 @@ body.bk #toast{bottom:calc(var(--bkh, 120px) + 24px)}
 <script src="pinyin.js"></script>
 <script src="skland_ids.js"></script>
 <script src="calc.js"></script>
+<script src="stack.js"></script>
 <script>
 "use strict";
 const D = window.DATA;
@@ -576,11 +585,14 @@ const slotCount = (name, elite) => name === "“暴躁铁皮”" ? (elite ? 6 : 
 const DEFAULT_CALC = {x:60, def:0, res:0, targets:1, trust:false};
 const DEFAULT_BOSS = {name:"", mode:"险境模拟", hidden:false, opts:{}, extra:100, def:"", res:"", cap:600, limit:120, life:"", alive:4, mate:100, pre:0, kills:0};
 const DEFAULT_ROUND = {r:1, limit:"", scale:100, rows:[], cat:"全部", tg:"", tr:""};
+// 叠层预估：start = 各阶段站位从第几回合用起；ov = 手动填的每回合触发次数；front = 朝向的那一格是谁（"-" = 没有）
+const DEFAULT_STACK = {start:{前期:1,过渡:5,终局:9}, last:14, base:{}, acq:2, refresh:2, spend:9, row:3, enemies:"", secs:70, ov:{}, front:{}};
+const newStack = (o = {}) => ({...DEFAULT_STACK, ...o, start:{...DEFAULT_STACK.start, ...(o.start||{})}, base:{...(o.base||{})}, ov:{...(o.ov||{})}, front:{...(o.front||{})}});
 const DEFAULT_RECO = {tier:6, pick:"", all:false};
 // 阶段：前期 / 过渡 / 终局。正在编辑的阶段放在 field/bench，其余阶段放在 alts[阶段]
 const STAGES = ["前期","过渡","终局"];
 const blankBoard = () => ({field:Array(9).fill(null), bench:Array(BENCH_SIZE).fill(null)});
-function emptyLineup(){ return {name:"", deploy9:false, field:Array(9).fill(null), bench:Array(BENCH_SIZE).fill(null), layers:{}, temp:0, calc:{...DEFAULT_CALC}, boss:{...DEFAULT_BOSS, opts:{}}, round:{...DEFAULT_ROUND, rows:[]}, reco:{...DEFAULT_RECO}, stage:"终局", alts:{前期:blankBoard(), 过渡:blankBoard()}, strat:""}; }
+function emptyLineup(){ return {name:"", deploy9:false, field:Array(9).fill(null), bench:Array(BENCH_SIZE).fill(null), layers:{}, temp:0, calc:{...DEFAULT_CALC}, boss:{...DEFAULT_BOSS, opts:{}}, round:{...DEFAULT_ROUND, rows:[]}, reco:{...DEFAULT_RECO}, stack:newStack(), stage:"终局", alts:{前期:blankBoard(), 过渡:blankBoard()}, strat:""}; }
 const boardsOf = L => STAGES.map(st => ({st, B: st === L.stage ? {field:L.field, bench:L.bench} : L.alts[st]}));
 const unitsAll = L => boardsOf(L).flatMap(({B}) => [...B.field, ...B.bench]).filter(Boolean);
 let S = emptyLineup();
@@ -621,6 +633,7 @@ function normalize(L){
   n.boss = {...DEFAULT_BOSS, ...(L.boss||{})}; n.boss.opts = {...(n.boss.opts||{})};
   n.round = {...DEFAULT_ROUND, ...(L.round||{})};
   n.reco = {...DEFAULT_RECO, ...(L.reco||{})};
+  n.stack = newStack(L.stack);
   if (retired.has(n.reco.pick)) n.reco.pick = "";
   n.strat = STRAT[L.strat] ? L.strat : "";
   n.round.rows = (n.round.rows||[]).filter(x => x && ENEMIES.enemies[x.name]).map(x => ({name:x.name, n:Math.max(0, +x.n||0), lv:+x.lv||0, hp:x.hp ?? ""}));
@@ -956,6 +969,89 @@ function renderLayers(state){
       ${ms?`<div class="ms">${ms}</div>`:""}
     </div>`;
   }).join("");
+}
+
+// ===== 叠层预估 =====
+const usesLayers = b => /层数|层>/.test(BONDS[b].effect);
+const LAYER_BONDS = new Set(D.bonds.map(b => b.name).filter(usesLayers));
+// 每回合敌人数：没填就用 2024 年各敌人组同一回合的平均数量（本赛季 PRTS 没有逐回合数量）
+const STACK_EN = {}; Object.values(ENEMIES.r2024 || {}).forEach(g => g.forEach(x => { const r = parseInt(String(x.r).replace("#", ""), 10); if (r) (STACK_EN[r] = STACK_EN[r] || []).push(x.en.reduce((a, e) => a + (+e.n || 0), 0)); }));
+const stackEnemies = r => { if (S.stack.enemies !== "" && S.stack.enemies != null) return +S.stack.enemies || 0;
+  const ks = Object.keys(STACK_EN).map(Number), a = STACK_EN[r] || STACK_EN[Math.max(...ks.filter(k => k <= r), Math.min(...ks))] || [10]; return a.reduce((x, y) => x + y, 0) / a.length; };
+function stackBoard(st, B){
+  const snap = {field:S.field, bench:S.bench};
+  try {
+    S.field = B.field; S.bench = B.bench;
+    const state = compute(), ctx = {...ctxFor(state), horizon:130}, seen = {};
+    const mk = (u, zone, i) => {
+      const o = OPS[u.name], k = seen[u.name] = (seen[u.name] || 0) + 1, {base, iso} = unitBonds(u), eq = u.equips.filter(Boolean);
+      const x = {id:u.name + "#" + k, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite:!!u.elite, bonds:base.concat(iso), eq:eq.length, share:0, dmg:0, casts:() => 0,
+        fx: o.wild ? [] : STACK.parse(u.elite && o.trait_elite || o.trait), fx0: o.wild ? [] : STACK.parse(o.trait),
+        rec:eq.filter(e => e === "卫戍推荐信").length, sup:eq.includes("多功能补剂") ? 12 : 0};
+      if (zone === "field" && !o.wild){ const R = CALC.evaluate(u, {zone, idx:i}, ctx);
+        if (!R.error){ x.casts = sec => R.imp.filter(p => p.t < sec).length; if (!R.heal) x.dmg = Math.max(0, R.avg) || 0; } }
+      return x;
+    };
+    const field = B.field.slice(0, fieldCap()).map((u, i) => u && mk(u, "field", i)).filter(Boolean), bench = B.bench.map((u, i) => u && mk(u, "bench", i)).filter(Boolean);
+    const sum = field.reduce((a, x) => a + x.dmg, 0) || 1; field.forEach(x => x.share = x.dmg / sum);
+    return {key:st, field, bench, level:b => state.res[b] ? state.res[b].level : 0, core:new Set(CORE), sub:new Set(SUBS), uses:LAYER_BONDS};
+  } finally { S.field = snap.field; S.bench = snap.bench; }
+}
+function stackPlan(){
+  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14));
+  const bs = boardsOf(S).filter(x => x.B.field.slice(0, fieldCap()).some(Boolean)).map(x => ({at:Math.max(1, Math.min(last, Math.round(+K.start[x.st]) || 1)), st:x.st, B:x.B})).sort((a, b) => a.at - b.at);
+  if (!bs.length) return null;
+  bs.forEach(x => x.board = stackBoard(x.st, x.B));
+  const boardAt = r => { let c = bs[0]; bs.forEach(x => { if (x.at <= r) c = x; }); return c.board; };
+  const cfg = {first:bs[0].at, last, base:K.base, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:K.front, strat:S.strat,
+    enemies:stackEnemies, secs:r => roundLimit(r) * Math.max(0, +K.secs || 0) / 100};
+  return {bs, cfg, ...STACK.run(cfg, boardAt)};
+}
+const AT_CN = {enter:"进入休整期", prep:"休整期结束", battle:"战斗中", gain:"获得时", regain:"进入休整期触发“获得时”", copy:"休整期结束"};
+function renderStack(){
+  if ($("tab-stack").hidden) return;
+  const K = S.stack, R = stackPlan(), box = $("stackBox"), n1 = v => (Math.round(v * 10) / 10).toString();
+  if (!R){ box.innerHTML = '<div class="muted">战场上还没有干员</div>'; return; }
+  const num = (k, label, tip, ph = "") => `<label title="${esc(tip)}">${label}<input type="number" min="0" step="1" data-sk="${k}" value="${esc(K[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
+  const F = R.final, cols = [...LAYER_BONDS].filter(b => (F.hi[b] || 0) > 0).sort((a, b) => (F.ex[b] || 0) - (F.ex[a] || 0));
+  const filled = new Set(R.bs.map(x => x.st)), lvl = b => R.bs[R.bs.length - 1].board.level(b) > 0;
+  let h = `<div class="grid">${STAGES.map(st => `<label>${st}站位从第几回合用${filled.has(st) ? "" : "（空）"}<input type="number" min="1" max="15" data-sks="${st}" value="${esc(K.start[st])}" ${filled.has(st) ? "" : "disabled"}></label>`).join("")}
+    <label>领袖轮是第几回合<select data-sk="last">${[[14,"14（标准）"],[9,"9（极速）"]].map(([v, t]) => `<option value="${v}"${v === +K.last ? " selected" : ""}>${t}</option>`).join("")}</select></label></div>
+    <details style="margin:8px 0"><summary>每回合的运营和战斗情况（影响期望值）</summary><div class="grid" style="margin-top:6px">
+    ${num("acq", "获得干员数", "每回合新获得几名干员：风絮、夕、可露希尔")}${num("refresh", "主动刷新次数", "复奏、安洁莉娜")}${num("spend", "消耗资金", "溯光星源：每消耗 3 资金")}${num("row", "同一行人数", "罗比菈塔")}
+    ${num("enemies", "敌人数", "留空 = 2024 年各敌人组同一回合的平均数量", `${n1(stackEnemies(R.cfg.first))}~${n1(stackEnemies(Math.max(R.cfg.first, R.cfg.last - 1)))}`)}${num("secs", "战斗时长占时限 %", "用来算能开几次技能")}</div></details>`;
+  const baseTxt = Object.entries(K.base).filter(x => +x[1] > 0).map(([b, v]) => `${esc(b)} ${v}`).join("、");
+  h += `<div class="muted" style="font-size:12px">从第 ${R.cfg.first} 回合开始算，起点${baseTxt ? `：${baseTxt} 层` : "是 0 层"}。
+    <button type="button" data-skbase="1" style="font-size:12px">把「层数设置」里的层数当起点</button>${baseTxt ? ` <button type="button" data-skbase="0" style="font-size:12px">起点清零</button>` : ""}</div>`;
+  if (!cols.length) h += `<div class="muted" style="margin-top:8px">这套站位没有能叠层的来源，或者对应的盟约没有激活。</div>`;
+  else {
+    h += `<h3>进入领袖战时的层数</h3><div class="sks">${cols.map(b => `<div>${esc(b)}${lvl(b) ? "" : `<span class="muted">（未激活）</span>`}<b>${Math.round(F.ex[b] || 0)}</b><span class="muted">${Math.round(F.lo[b] || 0)}~${Math.round(F.hi[b] || 0)}</span></div>`).join("")}</div>
+      <div class="muted" style="font-size:12px">大字是期望层数。下面是范围：左边只算必定触发的，右边是战斗中的叠层每回合都叠到上限。</div>
+      <div style="margin:8px 0"><button type="button" class="primary" data-skfill="1">把期望层数填入「层数设置」</button> <span class="muted" style="font-size:12px">填入后 DPS 和领袖模拟按这个层数算</span></div>
+      <h3>每回合</h3><div style="overflow-x:auto"><table class="skt"><tr><th>回合</th>${cols.map(b => `<th>${esc(b)}</th>`).join("")}${R.rows.some(x => x.temp.ex > 0) ? "<th>乌萨斯临时</th>" : ""}</tr>
+      ${R.rows.map(x => `<tr class="${x.boss ? "fin" : ""}"><td>${x.r}${x.boss ? " 领袖" : ""}<small>${x.key}</small></td>${cols.map(b => { const v = x.end.ex[b] || 0, d = v - (x.before[b] || 0); return `<td>${Math.round(v)}<small>${d ? "+" + n1(d) : "–"}</small></td>`; }).join("")}${R.rows.some(y => y.temp.ex > 0) ? `<td>${x.boss ? "–" : n1(x.temp.ex)}</td>` : ""}</tr>`).join("")}</table></div>`;
+    const ms = cols.flatMap(b => [...BONDS[b].effect.matchAll(/<(达到|首次到达|每叠加)(\d+)层>/g)].map(m => { const need = +m[2], hit = R.rows.find(x => (x.end.ex[b] || 0) >= need);
+      return m[1] === "每叠加" ? (F.ex[b] >= need ? `【${esc(b)}】每 ${need} 层：到领袖战共触发 ${Math.floor(F.ex[b] / need)} 次` : "") : `【${esc(b)}】${need} 层：${hit ? `第 ${hit.r} 回合达到` : `达不到（期望 ${Math.round(F.ex[b] || 0)}）`}`; })).filter(Boolean);
+    if (ms.length) h += `<div class="muted" style="font-size:12px;margin-top:6px">${ms.join("<br>")}</div>`;
+  }
+  const fr = [...new Map(R.bs.flatMap(x => x.board.field).filter(u => u.fx.some(e => e.front)).map(u => [u.name, u])).values()];
+  if (fr.length) h += `<h3>相邻的干员 <span class="muted" style="font-weight:normal;font-size:12px">站位没有前后关系，在这里选</span></h3>` + fr.map(u => { const f = R.fronts[u.name], mates = [...new Set(R.bs.filter(x => x.board.field.some(y => y.name === u.name)).flatMap(x => x.board.field.map(y => y.name)))].filter(n => n !== u.name), v = K.front[u.name] || "";
+    return `<div class="skr"><span>${esc(u.name)}${u.fx.some(e => e.back) ? "身后" : "身前"}</span><select data-skf="${esc(u.name)}" style="grid-column:2/4"><option value="">自动${!v && f && f.names.length ? `：${esc(f.names.join("、"))}` : ""}</option><option value="-"${v === "-" ? " selected" : ""}>没有人</option>${mates.map(n => `<option value="${esc(n)}"${v === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`; }).join("");
+  if (R.srcs.length) h += `<h3>叠层来源 <span class="muted" style="font-weight:normal;font-size:12px">右边是到领袖战合计；次数是估计的，可以改成你实际的</span></h3>` + R.srcs.map(s => {
+    const key = s.ovKey || (s.at === "battle" && OPS[s.name] ? s.name : ""), ov = key ? K.ov[key] ?? "" : "", ns = s.cnt.map(c => c[1]), a = ns.length ? [Math.min(...ns), Math.max(...ns)] : [];
+    const ph = s.guess != null ? s.guess : a.length ? (n1(a[0]) === n1(a[1]) ? n1(a[0]) : `${Math.round(a[0])}~${Math.round(a[1])}`) : "";
+    const t = {conv:"战斗中攒的临时层数", bond:"所有已激活盟约", strat:"", eat:"每回合"}[s.tr] ?? STACK.trigLabel(s.tr);
+    return `<div class="skr"><span>${esc(s.name)}<span class="muted"> ${AT_CN[s.at] || ""}${t && t !== "固定触发" ? " · " + esc(t) : ""}${s.via ? `（${s.at === "copy" ? "复制" : "由"}${esc(s.via)}${s.at === "copy" ? "" : "触发"}）` : ""}<br>${Object.entries(s.by).map(([b, v]) => `${esc(b)} +${n1(v)}`).join("、")}</span></span>
+      ${key ? `<input type="number" min="0" step="1" data-sko="${esc(key)}" value="${esc(ov)}" placeholder="${ph}" title="每回合触发次数，留空按估计">` : "<span></span>"}<b>${n1(s.tot.ex)}</b></div>`; }).join("");
+  if (R.warn.length) h += `<div class="warn" style="font-size:12px;margin-top:6px">没能识别、未计入：${R.warn.map(esc).join("；")}</div>`;
+  h += `<details style="margin-top:10px;font-size:12px"><summary>怎么算的</summary><ul class="muted" style="padding-left:18px">
+    <li>每回合依次算：进入休整期（用上一回合的站位）→ 获得时 → 休整期结束 → 战斗。领袖轮只算到休整期结束，因为领袖战斗中不能叠层（PRTS）。</li>
+    <li>【投资人】激活时“获得时”触发 2 次，满 100 层 3 次。精锐干员按先拿 2 名初始、再晋升 1 次算。</li>
+    <li>估计的次数：开技能按初始技力和自然回复；部署每回合 1 次，没算倒地再部署和【突袭】的再部署；击倒按伤害占比；范围内击倒按敌人数的 60%，冻结、恐惧、元素爆发、眩晕按 50%；存活按 80%。</li>
+    <li>PRTS 没写清、按这样处理：上限加成先加百分比再加固定值；自身和相邻干员有相同盟约时只加一次；没转化的【乌萨斯】临时层数每回合清空；调度中心每 2 回合升 1 级；初始干员售价 1，精锐 2。</li>
+    <li>装备按基础版算。没算：随身身份牌、盟约之币、东之极道、正直教官、崇高牺牲、反复买卖干员。这些可以加进起点层数。</li></ul></details>`;
+  const open = [...box.querySelectorAll("details")].map(d => d.open);
+  box.innerHTML = h; box.querySelectorAll("details").forEach((d, i) => d.open = !!open[i]);
 }
 
 function skillCell(R, dps, burst, charge){
@@ -1328,6 +1424,7 @@ const RULES_HTML = `
   <li><b>技能怎么算</b>：持续伤害（场地、中毒、浮游单元）、连击、弹药、第二次开启的加强、持续时间无限的技能都按时间算；几率触发的按期望值；给敌人的减防、减抗、易伤和给队友的鼓舞只在技能开着的时候生效，同类取最高。需要特定条件的加成默认不勾，在干员详情里可以自己勾上。没算进去的部分会在干员详情里写「未计入」。</li>
   <li><b>能否通过</b>：PRTS 记载领袖轮作战时长上限 120 秒（所有模式相同），计时结束后战斗继续，但每超时 1 秒扣 1 点目标生命值（所有玩家剩余目标生命值合并）。模拟器据此判定：限时内击杀 = 完美；超时秒数 &lt; 剩余目标生命值 = 能过但扣血；否则失败。“需要 ×k 倍”是把全队输出整体放大后二分求出的倍率，考虑了技能节奏和阶段减伤。</li>
   <li><b>回合模拟</b>：回合时限取自 PRTS（1～2 回合 45 秒、3～5 回合 55 秒、6 回合 70 秒、7～8 回合 85 秒、9～10 回合 95 秒、11～13 回合 115 秒）。敌人池为当前赛季「规程」的战术特训敌人（按类别），属性取自敌人页面；2024 模板来自第一期「敌人一览」的回合详情（敌人组与现赛季不同，只作参考）。全队输出按时间分给各种敌人，总用时与时限比较；空中敌人只计远程位干员（及特性写明可远程攻击的近战位）的输出；输出不足时按“先打最快能打死的”估算漏怪数，每只扣 1 点目标生命值（每回合最多 10）。不模拟出怪节奏、走位、阻挡、分路和敌人技能。</li>
+  <li><b>叠层预估</b>（盟约 / 计算 → 叠层预估）：按前期 / 过渡 / 终局站位逐回合算每个盟约叠多少层，给出进入领袖战时的期望层数和范围，可以一键填入层数设置。相邻干员和触发次数可以改，算法写在页面底部。</li>
   <li><b>简洁 / 完整</b>：战场右上角切换。简洁版只显示头像和盟约汇总（已激活的、差 1~2 人的），点头像回到完整版并打开该干员明细。<b>阵容库</b>（顶部按钮 / 手机底栏）用简洁版列出所有保存的阵容，可直接载入或删除。</li>
   <li><b>前期 / 过渡 / 终局</b>：战场上方切换。每个阵容有三套站位，盟约、DPS、装备推荐都按当前阶段计算，保存和阵容库会保留所有阶段。「复制到…」把当前阶段整套复制到另一个阶段，方便在前期基础上改出过渡。</li>
   <li><b>备选干员</b>：点开干员明细，在「备选干员」里给这个位置加最多 4 个替补（没拿到或被禁时用谁顶上），点「换上」直接替换（保留精锐和装备，原来的人留作备选）。</li>
@@ -2077,7 +2174,7 @@ $("tab-plan").addEventListener("change", e => {
 function render(){
   const state = compute();
   lastState = state;
-  renderStrat(); renderBoard(state); renderShop(); renderReco(state); renderBonds(state); renderLayers(state); renderDps(state); renderPlan(); markUsed(); renderDetail();
+  renderStrat(); renderBoard(state); renderShop(); renderReco(state); renderBonds(state); renderLayers(state); renderStack(); renderDps(state); renderPlan(); markUsed(); renderDetail();
   $("deploy9").checked = S.deploy9;
   $("lineupName").value = S.name;
   autosave();
@@ -2240,8 +2337,26 @@ $("showAll").addEventListener("change", render);
 $("tabs").addEventListener("click", e => {
   const b = e.target.closest("[data-tab]"); if (!b) return;
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x===b));
-  ["bonds","layers","dps","plan"].forEach(t => $("tab-"+t).hidden = t !== b.dataset.tab);
+  ["bonds","layers","stack","dps","plan"].forEach(t => $("tab-"+t).hidden = t !== b.dataset.tab);
   render();
+});
+// 叠层预估
+$("stackBox").addEventListener("change", e => {
+  const d = e.target.dataset, K = S.stack, v = e.target.value, val = v === "" ? "" : Math.max(0, +v || 0);
+  if (d.sk) K[d.sk] = val === "" && d.sk !== "enemies" ? DEFAULT_STACK[d.sk] : val;
+  else if (d.sks) K.start[d.sks] = Math.max(1, Math.min(15, Math.round(+v) || DEFAULT_STACK.start[d.sks]));
+  else if (d.sko) { if (val === "") delete K.ov[d.sko]; else K.ov[d.sko] = val; }
+  else if (d.skf) { if (v) K.front[d.skf] = v; else delete K.front[d.skf]; }
+  else return;
+  render();
+});
+$("stackBox").addEventListener("click", e => {
+  const b = e.target.closest("[data-skbase],[data-skfill]"); if (!b) return;
+  if (b.dataset.skbase){ S.stack.base = b.dataset.skbase === "1" ? {...S.layers} : {}; render(); return; }
+  const R = stackPlan(); if (!R) return;
+  if (Object.values(S.layers).some(v => +v > 0) && !confirm("用期望层数替换「层数设置」里现在的层数？")) return;
+  S.layers = {}; Object.entries(R.final.ex).forEach(([k, v]) => { if (Math.round(v) > 0) S.layers[k] = Math.round(v); }); S.temp = 0;
+  render(); toast("已填入，DPS 和领袖模拟按新层数计算");
 });
 // 层数面板
 $("layerList").addEventListener("click", e => {
