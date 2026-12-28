@@ -92,10 +92,10 @@ const lvAt = r => Math.min(6, 1 + Math.floor((r - 1) / 2));   // 调度中心等
 // boardAt(r): {key, field:[U], bench:[U], level(b), total(b), core:Set, sub:Set, uses:Set}
 //   U = {id, name, tier(1~6), elite, bonds:[], fx:[], fx0:[](初始特质), rec(推荐信层数), sup(补剂临时层数), casts(sec), share(伤害占比), eq}
 function run(cfg, boardAt){
-  const MODES = ["lo","ex","hi"], L = {}, rows = [], srcs = {}, warn = new Set();
+  const fast = !!cfg.fast, MODES = fast ? ["ex"] : ["lo","ex","hi"], L = {}, rows = [], srcs = {}, warn = new Set();
   MODES.forEach(m => L[m] = {...(cfg.base || {})});
   const temp = {lo:0, ex:0, hi:0}, had = new Map(), fronts = {}, grown = {}, sold = {};
-  const note = (key, o, m, v, b) => { const s = srcs[key] = srcs[key] || {key, ...o, tot:{lo:0, ex:0, hi:0}, by:{}, cnt:[]}; s.tot[m] += v; if (m === "ex") s.by[b] = (s.by[b] || 0) + v; return s; };
+  const note = (key, o, m, v, b) => { if (fast) return; const s = srcs[key] = srcs[key] || {key, ...o, tot:{lo:0, ex:0, hi:0}, by:{}, cnt:[]}; s.tot[m] += v; if (m === "ex") s.by[b] = (s.by[b] || 0) + v; return s; };
   const kills = r => Math.max(0, cfg.enemies(r));
   const sell = u => (/^(铸铁)$/.test(u.name) ? 2 : u.name === "温蒂" ? 3 : 1) * (u.elite ? 2 : 1) + (sold[u.id] || 0);
 
@@ -111,7 +111,7 @@ function run(cfg, boardAt){
         freeze:() => K * .5, fear:() => K * .5, burst:() => K * .5, stun:() => K * .5, killArea:() => K * .6,
         kill:() => K * u.share, killAny:() => K * u.share, down:() => 2, summon:() => Bd.bench.some(x => x.bonds.some(b => b === "卡西米尔" || b === "突袭")) ? 1 : 0,
         alive:() => n * .8, acq:() => +cfg.acq || 0, refresh:() => +cfg.refresh || 0, refresh1:() => +cfg.refresh > 0 ? 1 : 0, spend:() => Math.floor((+cfg.spend || 0) / 3),
-        row:() => Math.min(n, +cfg.row || 0), equipped:() => Bd.field.filter(x => x.eq > 0).length, bench:() => Bd.bench.length,
+        row:() => Bd.geo ? Bd.geo.row(u) : Math.min(n, +cfg.row || 0), equipped:() => Bd.field.filter(x => x.eq > 0).length, bench:() => Bd.bench.length,
         tiers:() => new Set(Bd.field.filter(x => x.bonds.includes("维多利亚")).map(x => x.tier || x.id)).size,
         sell:() => Bd.field.reduce((a, x) => a + sell(x), 0), ownSell:() => sell(u),
       }[e.tr];
@@ -120,17 +120,19 @@ function run(cfg, boardAt){
     const act = (Bd, b) => Bd.level(b) > 0 && Bd.uses.has(b);
     const bondsOf = (us, Bd, needActive) => [...new Set(us.flatMap(x => x.bonds))].filter(b => Bd.uses.has(b) && (!needActive || Bd.level(b) > 0));
     // 朝向的那一格：玩家指定优先，否则挑收益最大的队友
+    const wt = bs => cfg.want && cfg.want.size ? bs.reduce((a, b) => a + (cfg.want.has(b) ? 1 : .01), 0) : bs.length;   // 有目标盟约时只看目标
     const worth = (e, u, x, Bd) => {
-      const own = new Set(bondsOf([u], Bd, true)), ab = bondsOf([x], Bd, true);
-      if (e.k === "regain") return x.fx.filter(f => f.at === "gain" && f.k === "add").reduce((a, f) => a + f.n * (f.bonds ? f.bonds.length : ab.length), 0);
-      if (e.k === "copy") return x.fx.filter(f => f.at === "prep" && f.k === "add").reduce((a, f) => a + count(f, x, Bd)[0] * f.n * (f.bonds ? f.bonds.filter(b => act(Bd, b)).length : ab.length), 0);
+      const own = new Set(bondsOf([u], Bd, true)), ab = bondsOf([x], Bd, true), on = f => wt(f.bonds ? f.bonds.filter(b => act(Bd, b)) : ab);
+      if (e.k === "regain") return x.fx.filter(f => f.at === "gain" && f.k === "add").reduce((a, f) => a + f.n * wt(f.bonds || ab), 0);
+      if (e.k === "copy") return x.fx.filter(f => f.at === "prep" && f.k === "add").reduce((a, f) => a + count(f, x, Bd)[0] * f.n * on(f), 0);
       const inB = x.fx.filter(f => f.at === "battle" && f.k === "add");
-      if (e.k === "amp") return inB.reduce((a, f) => a + Math.min(count(f, x, Bd)[0], f.cap ? Math.ceil(f.cap / f.n) : 99) * (f.bonds ? f.bonds.filter(b => act(Bd, b)).length : ab.length), 0);
-      if (e.k === "cap") return e.bonds.some(b => x.bonds.includes(b)) ? inB.reduce((a, f) => a + f.cap * (f.bonds ? f.bonds.filter(b => act(Bd, b)).length : ab.length), 0) : 0;
-      if (e.trOf === "front") return ab.length * Math.min(e.cap / e.n, x.casts(cfg.secs(r)));
-      return ab.filter(b => !own.has(b)).length;
+      if (e.k === "amp") return inB.reduce((a, f) => a + Math.min(count(f, x, Bd)[0], f.cap ? Math.ceil(f.cap / f.n) : 99) * on(f), 0);
+      if (e.k === "cap") return e.bonds.some(b => x.bonds.includes(b)) ? inB.reduce((a, f) => a + f.cap * on(f), 0) : 0;
+      if (e.trOf === "front") return wt(ab) * Math.min(e.cap / e.n, x.casts(cfg.secs(r)));
+      return wt(ab.filter(b => !own.has(b)));
     };
     const frontOf = (e, u, Bd) => {
+      if (Bd.geo) return Bd.geo.front(u, e.front, !!e.back);
       const pick = cfg.front[u.name];
       if (pick === "-") return [];
       const cand = Bd.field.filter(x => x !== u);
@@ -144,7 +146,7 @@ function run(cfg, boardAt){
       if (!e.cap || e.at !== "battle") return e.cap || Infinity;
       let pct = 0, flat = 0;
       Bd.field.forEach(x => x.fx.forEach(f => { if (f.k !== "cap") return;
-        const hit = f.to === "near" ? x !== u : f.to === "share" ? x !== u && x.bonds.some(b => u.bonds.includes(b)) : (x === u || frontOf(f, x, Bd).includes(u)) && f.bonds.some(b => u.bonds.includes(b));
+        const hit = f.to === "near" ? x !== u && (!Bd.geo || Bd.geo.near(x, u)) : f.to === "share" ? x !== u && x.bonds.some(b => u.bonds.includes(b)) : (x === u || frontOf(f, x, Bd).includes(u)) && f.bonds.some(b => u.bonds.includes(b));
         if (hit) f.pct ? pct += f.n : flat += f.n; }));
       return e.cap * (1 + pct / 100) + flat;
     };
@@ -181,7 +183,7 @@ function run(cfg, boardAt){
           L[m][b] = (L[m][b] || 0) + add;
           note(u.name + "|" + (o.tag || e.at) + "|" + e.tr, {name:u.name, tier:u.tier, at:o.tag || e.at, tr:e.tr, sure, via:o.via}, m, add, b); });
       });
-      const s = srcs[u.name + "|" + (o.tag || e.at) + "|" + e.tr]; if (s && !s.cnt.some(c => c[0] === r)) s.cnt.push([r, n]);
+      const s = !fast && srcs[u.name + "|" + (o.tag || e.at) + "|" + e.tr]; if (s && !s.cnt.some(c => c[0] === r)) s.cnt.push([r, n]);
     };
     const flat = (key, o, Bd, b, v, sure = true) => { if (v && act(Bd, b)) MODES.forEach(m => { const x = m === "lo" && !sure ? 0 : v; L[m][b] = (L[m][b] || 0) + x; note(key, {sure, ...o}, m, x, b); }); };
     const gainTimes = Bd => m => !(Bd.level("投资人") > 0) ? 1 : (L[m]["投资人"] || 0) >= 100 ? 3 : 2;
@@ -217,7 +219,8 @@ function run(cfg, boardAt){
     const ready = {lo:{...L.lo}, ex:{...L.ex}, hi:{...L.hi}};   // 开战前
     // 4 战斗：领袖轮战斗中不能叠层
     if (!boss){
-      B.field.forEach(u => u.fx.forEach(e => {
+      const eaten = B.geo && act(B, "阿戈尔") ? B.geo.eaten() : new Set();   // 被【阿戈尔】吞噬的干员这一场不再叠层
+      B.field.forEach(u => !eaten.has(u) && u.fx.forEach(e => {
         if (e.at !== "battle") return;
         if (e.k === "temp" && act(B, "乌萨斯")) MODES.forEach(m => temp[m] += e.n);
         else give(e, u, B); }));
@@ -228,7 +231,7 @@ function run(cfg, boardAt){
         temp.ex += kills(r) * share * rate + sup; temp.hi += kills(r) * rate + sup;
       }
       const ag = B.field.filter(u => u.bonds.includes("阿戈尔")).length;
-      if (act(B, "阿戈尔")){ const ov = cfg.ov["吞噬"], food = B.field.filter(u => !u.bonds.includes("阿戈尔")).map(u => u.tier || 1).sort((a, b) => a - b).slice(0, ag).reduce((a, x) => a + x, 0);
+      if (act(B, "阿戈尔")){ const ov = cfg.ov["吞噬"], food = B.geo ? [...eaten].reduce((a, u) => a + (u.tier || 1), 0) : B.field.filter(u => !u.bonds.includes("阿戈尔")).map(u => u.tier || 1).sort((a, b) => a - b).slice(0, ag).reduce((a, x) => a + x, 0);
         const set = ov !== undefined && ov !== "", v = set ? Math.max(0, +ov || 0) : food;
         flat("吞噬", {name:"【阿戈尔】吞噬（被吞噬者等阶合计）", ovKey:"吞噬", at:"battle", tr:"eat", guess:food}, B, "阿戈尔", v, set); }
       if (cfg.strat === "重点监护"){ const lv = lvAt(r), k = lv >= 5 ? 3 : lv >= 3 ? 2 : 1, by = {}; B.field.forEach(u => u.tier && (by[u.tier] = by[u.tier] || []).push(u));
@@ -238,5 +241,158 @@ function run(cfg, boardAt){
   }
   return {rows, final:rows.length ? rows[rows.length - 1].end : {lo:{}, ex:{}, hi:{}}, srcs:Object.values(srcs).sort((a, b) => b.tot.ex - a.tot.ex), fronts, warn:[...warn]};
 }
-return {parse, run, trigLabel, lvAt};
+// ===== 站位 =====
+// 地图按 PRTS「战场一览」的常规场地图片抄录：5 行 × 9 列，左边是目标点，右边出怪。
+// g 地面（远近都能放）  h 高台（只能放远程位）  f 围栏格（图片上看像地面，排位时靠后用）
+// o 能放但有负面地形，尽量不用  . 不能放或看不准
+const MAPS = {
+  "01":["hhfggggg.","h.fg.ffg.","h.fg..fg.","..gg...gg","...hhhhh."],
+  "02":["hhgggggg.","h.gffggg.","h.gffg...","..gggg..g","...hhhhh."],
+  "03":["hh..fggg.","h....ghh.","h.hhggff.","..ggggggg","...hhhhh."],
+  "04":["hh.......","h.fggogg.","h.fggogg.","..gg...gg","...hhhhh."],
+  "05":["hh..ggg..","h...gfg..","h...g.g..","..ggg.ggg","...hhhhh."],
+  "06":["hh....og.","h....fof.","h...ffof.","..ggggggg","...hhhhh."],
+  "09":["hhgggggg.","h.gfggg..","h.g.g.g..","..ggg.ggg","...hhhhh."],
+  "10":["hh.ggggg.","h..gfggg.","h..gfgfg.","..ggggf.g","...hhhhh."],
+  "11":["hhfffggg.","h.ggggff.","h.g..ggg.","..ggggf.g","...hhhhh."],
+  "12":["hhffggg..","h.ggg.gg.","h.ggg.f..","..gfggggg","...hhhhh."],
+};
+const DIRS = [[0,1],[-1,0],[0,-1],[1,0]], ARROW = ["→","↑","←","↓"];   // 0 右 1 上 2 左 3 下
+// 由每人的格子和朝向得到相邻关系。at(u) → {r,c,d} 或空
+function geoOf(field, at){
+  const key = (r, c) => r * 20 + c, by = new Map(), P = new Map();
+  field.forEach(u => { const p = at(u); if (p){ P.set(u, p); by.set(key(p.r, p.c), u); } });
+  const front = (u, n, back) => { const p = P.get(u), out = []; if (!p) return out; const [dr, dc] = DIRS[back ? (p.d + 2) % 4 : p.d];
+    for (let i = 1; i <= n; i++){ const x = by.get(key(p.r + dr * i, p.c + dc * i)); if (x) out.push(x); } return out; };
+  return {front, near:(a, b) => { const p = P.get(a), q = P.get(b); return !!p && !!q && Math.abs(p.r - q.r) <= 1 && Math.abs(p.c - q.c) <= 1; },
+    row:u => { const p = P.get(u); let n = 0; if (p) P.forEach(q => { if (q.r === p.r) n++; }); return n; },
+    // 依次吞噬身前一格，靠左、靠上的先；已被吞噬的不再吞噬别人
+    eaten:() => { const out = new Set(); [...P.keys()].filter(u => u.bonds.includes("阿戈尔")).sort((a, b) => P.get(a).c - P.get(b).c || P.get(a).r - P.get(b).r)
+      .forEach(u => { if (out.has(u)) return; const x = front(u, 1)[0]; if (x && !out.has(x)) out.add(x); }); return out; }};
+}
+// 自动排位：直接按真实得分退火（叠层会连锁加成，逐条关系估值会漏）。
+// 大部分移动是"贴到某人旁边并朝向对方"；相邻关系相同的摆法得分相同，用缓存省掉重算。
+// score(geo) → 得分；field 里的 U 要有 melee（近战位）
+function place(field, tiles, score, opt = {}){
+  const n = field.length, cells = [], at = {};
+  tiles.forEach((row, r) => [...row].forEach((t, c) => { if (t !== "." && t !== undefined){ at[r * 9 + c] = cells.length; cells.push({r, c, t}); } }));
+  if (cells.length < n) return null;
+  const has = f => field.map(u => u.fx.some(f));
+  const fr = has(e => e.front && !e.back), bk = has(e => e.back), two = has(e => e.front === 2), nearU = has(e => e.k === "cap" && e.to === "near"), rowU = has(e => e.tr === "row"), ag = field.map(u => u.bonds.includes("阿戈尔"));
+  const turn = field.map((_, i) => fr[i] || bk[i] || ag[i]), ok = (i, c) => c.t !== "h" || !field[i].melee;
+  const taste = (i, c) => (c.t === "o" ? -30 : c.t === "f" ? -8 : 0) + (field[i].melee ? c.c * .5 : c.t === "h" ? 2 : 0) + (field[i].tank ? c.c * .5 : 0) - (field[i].melee ? 0 : c.c * .15);
+  let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, R = m => Math.floor(rnd() * m);
+  const memo = new Map(), ix = new Map(field.map((u, i) => [u, i]));
+  // 只看会影响叠层的关系：每人朝向的一两格是谁、八格内有谁、同一行几人
+  const real = Q => {
+    const occ = {}; Q.forEach((q, i) => occ[q.r * 9 + q.c] = i); let k = "";
+    for (let i = 0; i < n; i++){ const q = Q[i];
+      if (turn[i]) for (const sg of bk[i] && (ag[i] || fr[i]) ? [1, -1] : bk[i] ? [-1] : [1]) for (let s = 1; s <= (two[i] ? 2 : 1); s++){ const r = q.r + DIRS[q.d][0] * s * sg, c = q.c + DIRS[q.d][1] * s * sg; k += (r < 0 || c < 0 || r > 4 || c > 8 ? "" : occ[r * 9 + c] ?? "") + ","; }
+      if (nearU[i]) for (let j = 0; j < n; j++) if (j !== i && Math.abs(Q[j].r - q.r) <= 1 && Math.abs(Q[j].c - q.c) <= 1) k += "n" + j;
+      if (rowU[i]) k += "r" + Q.reduce((a, x) => a + (x.r === q.r), 0);
+      k += ";"; }
+    // 阿戈尔按从左到右、从上到下的顺序吞噬
+    if (ag.some(Boolean)) k += Q.map((q, i) => i).filter(i => ag[i]).sort((a, b) => Q[a].c - Q[b].c || Q[a].r - Q[b].r).join(".");
+    let v = memo.get(k); if (v === undefined){ const g = geoOf(field, u => Q[ix.get(u)]); v = score(g); if (opt.keep && ag.some(Boolean)) g.eaten().forEach(x => v -= opt.keep(x)); memo.set(k, v); }
+    return v; };
+  const small = Q => Q.reduce((a, q, i) => a + taste(i, q), 0) * 1e-3;   // 层数一样时才看：近战靠前、少用围栏和负面地形
+  const order = field.map((_, i) => i).sort((a, b) => field[b].melee - field[a].melee), movers = order.filter(i => turn[i] || nearU[i]);
+  // 把 i 放到格子 k（占了别人就互换），不合法返回 null
+  const put = (Q, i, k, d) => { const c = cells[k]; if (!ok(i, c)) return null; const j = Q.findIndex(q => q.r === c.r && q.c === c.c), N = Q.slice();
+    if (j >= 0 && j !== i){ if (!ok(j, Q[i])) return null; N[j] = {...Q[i], d:Q[j].d}; } N[i] = {...c, d}; return N; };
+  let top = null, topV = -Infinity; const runs = opt.runs || 4, steps = opt.steps || 3000;
+  for (let run = 0; run < runs; run++){
+    const free = cells.map((_, i) => i), Q0 = Array(n);
+    for (const i of order){ const c = free.filter(k => ok(i, cells[k])); if (!c.length) return null; const k = c[R(c.length)]; Q0[i] = {...cells[k], d:turn[i] ? R(4) : 0}; free.splice(free.indexOf(k), 1); }
+    let Q = Q0, v = real(Q) + small(Q), bq = Q, bv = v, T = Math.max(1, Math.min(60, Math.abs(v) * .08)); const cool = Math.pow(.002 / T, 1 / steps);
+    for (let s = 0; s < steps; s++, T *= cool){
+      let N, x = rnd();
+      if (movers.length && x < .55){ // 定向：i 去 j 旁边，朝向（或背对）j；或反过来把 j 拉到 i 面前
+        const i = movers[R(movers.length)], j = R(n); if (i === j) continue; const d = R(4), sg = bk[i] && !(fr[i] || ag[i] && rnd() < .5) ? -1 : 1, st = two[i] && rnd() < .4 ? 2 : 1, dr = DIRS[d][0] * sg * st, dc = DIRS[d][1] * sg * st, pull = rnd() < .5;
+        const b = pull ? Q[i] : Q[j], r = b.r + (pull ? dr : -dr), c = b.c + (pull ? dc : -dc); if (r < 0 || c < 0 || r > 4 || c > 8 || at[r * 9 + c] === undefined) continue;
+        N = put(Q, pull ? j : i, at[r * 9 + c], pull ? Q[j].d : d); if (N && pull) N[i] = {...N[i], d};
+      } else { const i = R(n); if (turn[i] && x < .7){ N = Q.slice(); N[i] = {...Q[i], d:R(4)}; } else N = put(Q, i, R(cells.length), Q[i].d); }
+      if (!N) continue; const w = real(N) + small(N);
+      if (w >= v || rnd() < Math.exp((w - v) / T)){ Q = N; v = w; if (v > bv + 1e-9){ bv = v; bq = Q; } }
+    }
+    // 收尾：每人试所有格子和朝向
+    for (let go = true, p = 0; go && p < 4; p++){ go = false; for (let i = 0; i < n; i++) for (let k = 0; k < cells.length; k++) for (let d = 0; d < (turn[i] ? 4 : 1); d++){ const N = put(bq, i, k, d); if (!N) break; const w = real(N) + small(N); if (w > bv + 1e-9){ bv = w; bq = N; go = true; } } }
+    if (bv > topV + 1e-9){ topV = bv; top = bq; }
+  }
+  return top.map(q => ({r:q.r, c:q.c, d:q.d}));
+}
+// ===== 阵容搜索 =====
+// M: {pool:[U], lock:[U], n(上场人数), nb(整备区人数), board(field, bench)→盟约状态, want:Set(空=所有已激活), rounds:N, cfg, dmgRef, balance}
+// 用 3 个回合推算整段：首回合 + (N-2)×平常回合 + 领袖轮
+function quick(M, field, bench, geo){
+  const B = M.board(field, bench); if (geo) B.geo = geo;
+  const N = M.rounds, R = run({...M.cfg, fast:true, want:M.want, first:1, last:Math.min(3, N)}, () => B).rows, e = i => R[i].end.ex, out = {};
+  const last = R.length - 1;
+  Object.keys(e(last)).forEach(b => { if (B.level(b) > 0) out[b] = N <= 3 ? e(last)[b] : e(0)[b] || 0; });
+  if (N > 3) Object.keys(out).forEach(b => out[b] += (N - 2) * ((e(1)[b] || 0) - (e(0)[b] || 0)) + (e(2)[b] || 0) - (e(1)[b] || 0));
+  return out;
+}
+const sumWant = (M, L) => Object.entries(L).reduce((a, [b, v]) => a + (!M.want.size || M.want.has(b) ? v : 0), 0);
+function teamScore(M, field, bench){
+  const s = sumWant(M, quick(M, field, bench));
+  if (!M.balance) return s;
+  return s * (.45 + .55 * Math.min(1, field.reduce((a, u) => a + u.dmg, 0) / M.dmgRef));   // 兼顾输出：伤害不够时打折
+}
+// 退火：分几次重启，每次 yield 一下进度，页面不会卡住
+function* search(M, opt = {}){
+  const all = M.pool, lock = M.lock || [], n = M.n, nb = M.nb, runs = opt.runs || 6, steps = opt.steps || 2500, found = new Map();
+  let seed = opt.seed || 7; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, pick = a => a[Math.floor(rnd() * a.length)];
+  let pool = all, byB = {}, ban = [], top = null; const index = () => { byB = {}; pool.forEach(u => u.bonds.forEach(b => (byB[b] = byB[b] || []).push(u))); }; index();
+  const free = n - lock.length, themes = M.themes(byB), keep = (T, v) => { const k = T.slice(0, n).map(u => u.name).sort().join("|"); if (!found.has(k) || found.get(k).v < v) found.set(k, {v, ban, field:T.slice(0, n), bench:T.slice(n)}); };
+  if (free <= 0 && !nb) { const T = lock.slice(0, n); keep(T, teamScore(M, T, [])); yield 1; return [...found.values()]; }
+  for (let k = 0; k < runs; k++){
+    // 有几轮避开目前最好那套里的两个人，好给出有差别的方案
+    ban = (k % 3 === 2 || M.want.size && k % 2) && top && all.length > n + nb + 6 ? [0, 1].map(() => pick(top.T.slice(lock.length)).name) : [];
+    pool = ban.length ? all.filter(u => !ban.includes(u.name)) : all; index();
+    // 起点：围绕一个主题盟约凑人，其余随机
+    const th = themes[k % themes.length] || [], T = lock.slice(0, n), has = new Set(T.map(u => u.name));
+    const add = u => { if (u && !has.has(u.name)){ has.add(u.name); T.push(u); return true; } };
+    th.forEach(b => { let g = 0; while (T.length < n && T.filter(u => u.bonds.includes(b)).length < M.need(b) && g++ < 60) add(pick(byB[b] || pool)); });
+    let g = 0; while (T.length < n + nb && g++ < 4000) add(pick(pool));
+    let cur = teamScore(M, T.slice(0, n), T.slice(n)), bv = cur, best = T.slice(), t = Math.max(8, cur * .08); const cool = Math.pow(.02, 1 / steps);
+    for (let s = 0; s < steps; s++, t *= cool){
+      const i = lock.length + Math.floor(rnd() * (T.length - lock.length)), old = T[i]; let j = -1;
+      if (nb && rnd() < .12){ j = i < n ? n + Math.floor(rnd() * nb) : lock.length + Math.floor(rnd() * free); if (j >= T.length || j === i || (j < n && j >= n)) continue; T[i] = T[j]; T[j] = old; }
+      else { const u = rnd() < .7 ? pick(byB[pick(pick(T).bonds)] || pool) : pick(pool); if (has.has(u.name)) continue; T[i] = u; }
+      const v = teamScore(M, T.slice(0, n), T.slice(n));
+      if (v >= cur || rnd() < Math.exp((v - cur) / t)){ cur = v; if (j < 0){ has.delete(old.name); has.add(T[i].name); } if (v > bv + 1e-6){ bv = v; best = T.slice(); } }
+      else if (j >= 0){ T[j] = T[i]; T[i] = old; } else T[i] = old;
+      if (s % 40 === 39) yield (k + s / steps) / runs;
+    }
+    // 收尾：逐个位置试所有人，直到换谁都不会更好
+    for (let again = true, r = 0; again && r < 4; r++){ again = false; const names = new Set(best.map(u => u.name));
+      for (let i = lock.length; i < best.length; i++){ for (const u of pool){ if (names.has(u.name)) continue; const o = best[i]; best[i] = u; const v = teamScore(M, best.slice(0, n), best.slice(n));
+          if (v > bv + 1e-6){ bv = v; names.delete(o.name); names.add(u.name); again = true; } else best[i] = o; } yield (k + .97) / runs; } }
+    keep(best, bv); if (!top || bv > top.v) top = {v:bv, T:best.slice()};
+  }
+  return [...found.values()].sort((a, b) => b.v - a.v);
+}
+// 真实站位下的得分：先排位再算
+function placedScore(M, tiles, field, bench, o){
+  const P = place(field, tiles, g => sumWant(M, quick(M, field, bench, g)), {...o, keep:M.balance ? () => 1e5 : null}); if (!P) return {v:-1};
+  const ix = new Map(field.map((u, i) => [u, i])), s = sumWant(M, quick(M, field, bench, geoOf(field, u => P[ix.get(u)])));
+  return {P, raw:s, v:M.balance ? s * (.45 + .55 * Math.min(1, field.reduce((a, u) => a + u.dmg, 0) / M.dmgRef)) : s};
+}
+// 精修：粗算不知道格子够不够用，所以拿真实站位再逐个换人。每次 yield 一下，由调用方控制总时间
+function* refine(M, tiles, t){
+  const n = M.n, nl = (M.lock || []).length, fast = {runs:1, steps:350}; let F = t.field.slice(), B = t.bench.slice(), cur = placedScore(M, tiles, F, B, fast), seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff, tried = new Set();
+  yield {...t, field:F, bench:B, ...cur};
+  for (let go = true; go;){ go = false;
+    const names = new Set(F.concat(B).map(u => u.name)), opts = [];
+    for (let i = nl; i < n + B.length; i++) for (const u of M.pool){ if (names.has(u.name) || (t.ban || []).includes(u.name)) continue; const T = F.concat(B); T[i] = u; opts.push([teamScore(M, T.slice(0, n), T.slice(n)), i, u]); }
+    for (let i = nl; i < n; i++) for (let j = n; j < n + B.length; j++) opts.push([cur.v, i, null, j]);
+    opts.sort((a, b) => b[0] - a[0]); yield null;
+    for (const [, i, u, j] of opts.slice(0, 160)){ const T = F.concat(B); if (u) T[i] = u; else { T[i] = T[j]; T[j] = F[i]; }
+      const k = T.slice(0, n).map(x => x.name).sort() + "|" + T.slice(n).map(x => x.name).sort(); if (tried.has(k)) continue; tried.add(k);
+      const f = T.slice(0, n), b = T.slice(n), x = placedScore(M, tiles, f, b, fast);
+      if (x.v > cur.v + 1e-6){ cur = x; F = f; B = b; go = true; yield {...t, field:F, bench:B, ...cur}; break; }
+      yield null; } }
+}
+return {parse, run, quick, teamScore, placedScore, refine, search, trigLabel, lvAt, MAPS, DIRS, ARROW, geoOf, place};
 })();

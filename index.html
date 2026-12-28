@@ -259,6 +259,12 @@ main{display:grid;grid-template-columns:330px minmax(0,1fr) 400px;gap:12px;paddi
 .skt th:first-child,.skt td:first-child{text-align:left;position:sticky;left:0;background:var(--panel)}.skt small{color:var(--muted);display:block;font-weight:normal}.skt tr.fin td{font-weight:bold;border-top:2px solid var(--accent)}
 .sks{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.sks>div{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12px}.sks b{display:block;font-size:19px;line-height:1.2}
 .skr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}.skr input{width:66px}.skr .muted{font-size:11px}
+.pgrid{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:3px;max-width:460px}.pgrid.mini{max-width:300px;margin-top:8px;gap:2px}
+.gc{position:relative;aspect-ratio:1;padding:0;border-radius:5px;border:1px solid transparent;min-width:0;min-height:0;overflow:visible;display:flex;align-items:center;justify-content:center}
+.t-g{background:#3b4a45;border-color:#55695f}.t-h{background:#2f4a66;border-color:#4b7299}.t-f{background:#3b4a45;border:1px dashed #8a9a90}.t-o{background:#5b4527;border-color:#8a6a3c}.gc.t-x{background:transparent;border-color:var(--line);opacity:.55}
+.gc img{width:100%;height:100%;object-fit:cover;border-radius:4px;display:block}.gc i{position:absolute;right:-3px;bottom:-3px;background:#000c;color:#fff;font:bold 12px/15px sans-serif;width:16px;border-radius:4px;text-align:center}.gc s{font-size:9px;text-decoration:none;color:#7fc4ff}
+.gc.sel{outline:3px solid var(--accent);outline-offset:1px;z-index:1}.gc.bad{outline:2px solid #e35b5b}.gc.t-x:has(img){opacity:1}.lgd{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin:0 3px 0 6px}
+.srp{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden;margin:6px 0}.srp div{height:100%;background:var(--accent);transition:width .2s}
 .lyr{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);margin-bottom:6px}
 .lyr.act{border-color:#1f6b5a}
 .lyr .ln{font-weight:bold;white-space:nowrap}
@@ -460,7 +466,8 @@ body.bk #toast{bottom:calc(var(--bkh, 120px) + 24px)}
     </div>
     <div id="tab-stack" hidden class="calc">
       <h2>叠层预估 <small>每回合叠多少层，到领袖轮有多少层</small></h2>
-      <div id="stackBox"></div>
+      <div class="seg" id="skSeg" style="margin-bottom:8px"><button type="button" data-skv="est" class="on">预估</button><button type="button" data-skv="pos">站位</button><button type="button" data-skv="rec">推荐阵容</button></div>
+      <div id="stackBox"></div><div id="posBox" hidden></div><div id="srecBox" hidden></div>
     </div>
     <div id="tab-dps" hidden class="calc">
       <h2>属性 / DPS <small>场上干员</small></h2>
@@ -586,8 +593,8 @@ const DEFAULT_CALC = {x:60, def:0, res:0, targets:1, trust:false};
 const DEFAULT_BOSS = {name:"", mode:"险境模拟", hidden:false, opts:{}, extra:100, def:"", res:"", cap:600, limit:120, life:"", alive:4, mate:100, pre:0, kills:0};
 const DEFAULT_ROUND = {r:1, limit:"", scale:100, rows:[], cat:"全部", tg:"", tr:""};
 // 叠层预估：start = 各阶段站位从第几回合用起；ov = 手动填的每回合触发次数；front = 朝向的那一格是谁（"-" = 没有）
-const DEFAULT_STACK = {start:{前期:1,过渡:5,终局:9}, last:14, base:{}, acq:2, refresh:2, spend:9, row:3, enemies:"", secs:70, ov:{}, front:{}};
-const newStack = (o = {}) => ({...DEFAULT_STACK, ...o, start:{...DEFAULT_STACK.start, ...(o.start||{})}, base:{...(o.base||{})}, ov:{...(o.ov||{})}, front:{...(o.front||{})}});
+const DEFAULT_STACK = {start:{前期:1,过渡:5,终局:9}, last:14, base:{}, acq:2, refresh:2, spend:9, row:3, enemies:"", secs:70, ov:{}, front:{}, map:"01", want:[], rTier:6, rElite:"0", rBench:3, rLock:false, rBal:true};
+const newStack = (o = {}) => ({...DEFAULT_STACK, ...o, start:{...DEFAULT_STACK.start, ...(o.start||{})}, base:{...(o.base||{})}, ov:{...(o.ov||{})}, front:{...(o.front||{})}, want:(o.want||[]).filter(b => BONDS[b]), map:STACK.MAPS[o.map] ? o.map : "01"});
 const DEFAULT_RECO = {tier:6, pick:"", all:false};
 // 阶段：前期 / 过渡 / 终局。正在编辑的阶段放在 field/bench，其余阶段放在 alts[阶段]
 const STAGES = ["前期","过渡","终局"];
@@ -641,6 +648,7 @@ function normalize(L){
     if (!u || !OPS[u.name]) return null;
     const r = {name:u.name, elite:!!u.elite, equips:(u.equips||[]).slice(0, slotCount(u.name, u.elite))};
     ["skill","mod","conds","skp","manual"].forEach(k => { if (u[k] !== undefined) r[k] = u[k]; });
+    if (u.pos && u.pos.r >= 0 && u.pos.r < 5 && u.pos.c >= 0 && u.pos.c < 9) r.pos = {r:u.pos.r|0, c:u.pos.c|0, d:(u.pos.d|0) & 3};
     if (Array.isArray(u.cand)){ const c = [...new Set(u.cand)].filter(x => OPS[x] && !OPS[x].wild && x !== u.name).slice(0, 4); if (c.length) r.cand = c; }
     return r;
   };
@@ -978,14 +986,16 @@ const LAYER_BONDS = new Set(D.bonds.map(b => b.name).filter(usesLayers));
 const STACK_EN = {}; Object.values(ENEMIES.r2024 || {}).forEach(g => g.forEach(x => { const r = parseInt(String(x.r).replace("#", ""), 10); if (r) (STACK_EN[r] = STACK_EN[r] || []).push(x.en.reduce((a, e) => a + (+e.n || 0), 0)); }));
 const stackEnemies = r => { if (S.stack.enemies !== "" && S.stack.enemies != null) return +S.stack.enemies || 0;
   const ks = Object.keys(STACK_EN).map(Number), a = STACK_EN[r] || STACK_EN[Math.max(...ks.filter(k => k <= r), Math.min(...ks))] || [10]; return a.reduce((x, y) => x + y, 0) / a.length; };
+// 场上每个人都排了位（格子不重复）才按真实站位算；否则相邻关系按下拉框 / 自动挑
+const placed = f => { const us = f.slice(0, fieldCap()).filter(Boolean); return us.length > 0 && us.every(u => u.pos) && new Set(us.map(u => u.pos.r * 9 + u.pos.c)).size === us.length; };
 function stackBoard(st, B){
   const snap = {field:S.field, bench:S.bench};
   try {
     S.field = B.field; S.bench = B.bench;
     const state = compute(), ctx = {...ctxFor(state), horizon:130}, seen = {};
     const mk = (u, zone, i) => {
-      const o = OPS[u.name], k = seen[u.name] = (seen[u.name] || 0) + 1, {base, iso} = unitBonds(u), eq = u.equips.filter(Boolean);
-      const x = {id:u.name + "#" + k, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite:!!u.elite, bonds:base.concat(iso), eq:eq.length, share:0, dmg:0, casts:() => 0,
+      const o = OPS[u.name], st0 = statSrc(u.name) || {}, k = seen[u.name] = (seen[u.name] || 0) + 1, {base, iso} = unitBonds(u), eq = u.equips.filter(Boolean);
+      const x = {id:u.name + "#" + k, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite:!!u.elite, bonds:base.concat(iso), eq:eq.length, share:0, dmg:0, pos:u.pos, melee:st0.pos === "近战位", tank:st0.cls === "重装", casts:() => 0,
         fx: o.wild ? [] : STACK.parse(u.elite && o.trait_elite || o.trait), fx0: o.wild ? [] : STACK.parse(o.trait),
         rec:eq.filter(e => e === "卫戍推荐信").length, sup:eq.includes("多功能补剂") ? 12 : 0};
       if (zone === "field" && !o.wild){ const R = CALC.evaluate(u, {zone, idx:i}, ctx);
@@ -994,7 +1004,9 @@ function stackBoard(st, B){
     };
     const field = B.field.slice(0, fieldCap()).map((u, i) => u && mk(u, "field", i)).filter(Boolean), bench = B.bench.map((u, i) => u && mk(u, "bench", i)).filter(Boolean);
     const sum = field.reduce((a, x) => a + x.dmg, 0) || 1; field.forEach(x => x.share = x.dmg / sum);
-    return {key:st, field, bench, level:b => state.res[b] ? state.res[b].level : 0, core:new Set(CORE), sub:new Set(SUBS), uses:LAYER_BONDS};
+    const out = {key:st, field, bench, level:b => state.res[b] ? state.res[b].level : 0, core:new Set(CORE), sub:new Set(SUBS), uses:LAYER_BONDS};
+    if (placed(B.field)) out.geo = STACK.geoOf(field, x => x.pos);
+    return out;
   } finally { S.field = snap.field; S.bench = snap.bench; }
 }
 function stackPlan(){
@@ -1010,6 +1022,9 @@ function stackPlan(){
 const AT_CN = {enter:"进入休整期", prep:"休整期结束", battle:"战斗中", gain:"获得时", regain:"进入休整期触发“获得时”", copy:"休整期结束"};
 function renderStack(){
   if ($("tab-stack").hidden) return;
+  document.querySelectorAll("#skSeg [data-skv]").forEach(b => b.classList.toggle("on", b.dataset.skv === skView));
+  $("stackBox").hidden = skView !== "est"; $("posBox").hidden = skView !== "pos"; $("srecBox").hidden = skView !== "rec";
+  if (skView === "pos") return renderPos(); if (skView === "rec") return renderSrec();
   const K = S.stack, R = stackPlan(), box = $("stackBox"), n1 = v => (Math.round(v * 10) / 10).toString();
   if (!R){ box.innerHTML = '<div class="muted">战场上还没有干员</div>'; return; }
   const num = (k, label, tip, ph = "") => `<label title="${esc(tip)}">${label}<input type="number" min="0" step="1" data-sk="${k}" value="${esc(K[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
@@ -1034,8 +1049,10 @@ function renderStack(){
       return m[1] === "每叠加" ? (F.ex[b] >= need ? `【${esc(b)}】每 ${need} 层：到领袖战共触发 ${Math.floor(F.ex[b] / need)} 次` : "") : `【${esc(b)}】${need} 层：${hit ? `第 ${hit.r} 回合达到` : `达不到（期望 ${Math.round(F.ex[b] || 0)}）`}`; })).filter(Boolean);
     if (ms.length) h += `<div class="muted" style="font-size:12px;margin-top:6px">${ms.join("<br>")}</div>`;
   }
-  const fr = [...new Map(R.bs.flatMap(x => x.board.field).filter(u => u.fx.some(e => e.front)).map(u => [u.name, u])).values()];
-  if (fr.length) h += `<h3>相邻的干员 <span class="muted" style="font-weight:normal;font-size:12px">站位没有前后关系，在这里选</span></h3>` + fr.map(u => { const f = R.fronts[u.name], mates = [...new Set(R.bs.filter(x => x.board.field.some(y => y.name === u.name)).flatMap(x => x.board.field.map(y => y.name)))].filter(n => n !== u.name), v = K.front[u.name] || "";
+  const fr = [...new Map(R.bs.filter(x => !x.board.geo).flatMap(x => x.board.field).filter(u => u.fx.some(e => e.front)).map(u => [u.name, u])).values()];
+  const nPos = R.bs.filter(x => x.board.geo).map(x => x.st), noPos = R.bs.filter(x => !x.board.geo).map(x => x.st);
+  h += `<h3>站位</h3><div class="muted" style="font-size:12px">${nPos.length ? `${nPos.join("、")}：按「站位」里排好的格子和朝向算。` : ""}${noPos.length ? `${noPos.join("、")}：还没排位，相邻关系按收益最大的假设。` : ""} <button type="button" data-skv="pos" style="font-size:12px">去排位</button></div>`;
+  if (fr.length && noPos.length) h += `<h3>相邻的干员 <span class="muted" style="font-weight:normal;font-size:12px">没排位的阶段用这里的选择</span></h3>` + fr.map(u => { const f = R.fronts[u.name], mates = [...new Set(R.bs.filter(x => x.board.field.some(y => y.name === u.name)).flatMap(x => x.board.field.map(y => y.name)))].filter(n => n !== u.name), v = K.front[u.name] || "";
     return `<div class="skr"><span>${esc(u.name)}${u.fx.some(e => e.back) ? "身后" : "身前"}</span><select data-skf="${esc(u.name)}" style="grid-column:2/4"><option value="">自动${!v && f && f.names.length ? `：${esc(f.names.join("、"))}` : ""}</option><option value="-"${v === "-" ? " selected" : ""}>没有人</option>${mates.map(n => `<option value="${esc(n)}"${v === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`; }).join("");
   if (R.srcs.length) h += `<h3>叠层来源 <span class="muted" style="font-weight:normal;font-size:12px">右边是到领袖战合计；次数是估计的，可以改成你实际的</span></h3>` + R.srcs.map(s => {
     const key = s.ovKey || (s.at === "battle" && OPS[s.name] ? s.name : ""), ov = key ? K.ov[key] ?? "" : "", ns = s.cnt.map(c => c[1]), a = ns.length ? [Math.min(...ns), Math.max(...ns)] : [];
@@ -1052,6 +1069,155 @@ function renderStack(){
     <li>装备按基础版算。没算：随身身份牌、盟约之币、东之极道、正直教官、崇高牺牲、反复买卖干员。这些可以加进起点层数。</li></ul></details>`;
   const open = [...box.querySelectorAll("details")].map(d => d.open);
   box.innerHTML = h; box.querySelectorAll("details").forEach((d, i) => d.open = !!open[i]);
+}
+
+// ===== 站位图 =====
+let skView = "est", posSel = null, posEdit = false;
+const tileEdits = () => store.get("wsxy-tiles", {});
+const tilesOf = id => { const e = tileEdits()[id] || {}; return STACK.MAPS[id].map((row, r) => [...row].map((t, c) => e[r + "," + c] ?? t)); };
+const TILE_CN = {g:"地面", h:"高台（只能放远程位）", f:"围栏格（不确定能不能放）", o:"有负面地形", ".":"不能放"};
+const MAP_NOTE = {"01":"标准、极速和规程等级 1～4 固定用这张；险境和规程等级 5～8 也会出现"};
+const mapOpts = () => Object.keys(STACK.MAPS).sort().map(k => `<option value="${k}"${k === S.stack.map ? " selected" : ""}>战场 #${k}</option>`).join("");
+// us: [{name, elite, pos}]
+function gridHTML(us, id, o = {}){
+  const by = {}; us.forEach((u, i) => { if (u && u.pos) by[u.pos.r + "," + u.pos.c] = [u, i]; });
+  return `<div class="pgrid${o.mini ? " mini" : ""}">${tilesOf(id).map((row, r) => row.map((t, c) => { const x = by[r + "," + c], u = x && x[0], bad = u && (t === "." || t === "h" && (statSrc(u.name) || {}).pos === "近战位");
+    return `<${o.mini ? "div" : `button type="button" data-cell="${r},${c}"`} class="gc t-${t === "." ? "x" : t}${u && posSel === x[1] && !o.mini ? " sel" : ""}${bad ? " bad" : ""}" title="${u ? esc(u.name) + " · " : ""}${r === 3 && c === 1 ? "目标点" : TILE_CN[t]}">${u ? `<img decoding="sync" src="${avatar(u.name)}" alt="${esc(u.name)}"><i>${STACK.ARROW[u.pos.d]}</i>` : r === 3 && c === 1 ? "<s>目标</s>" : ""}</${o.mini ? "div" : "button"}>`; }).join("")).join("")}</div>`;
+}
+const relNeed = u => { const fx = STACK.parse(u.elite && OPS[u.name].trait_elite || OPS[u.name].trait); return fx.some(e => e.front || e.tr === "row" || e.k === "cap" && e.to === "near") || OPS[u.name].bonds.includes("阿戈尔"); };
+function relLines(us){
+  if (!placed(us.concat(Array(9).fill(null)).slice(0, 9))) return "";
+  const xs = us.filter(Boolean).map(u => ({u, bonds:unitBonds(u).base, pos:u.pos})), G = STACK.geoOf(xs, x => x.pos), on = compute().res["阿戈尔"], eat = G.eaten();
+  return xs.filter(x => !isWild(x.u) && relNeed(x.u)).map(x => { const fx = STACK.parse(x.u.elite && OPS[x.u.name].trait_elite || OPS[x.u.name].trait), out = [];
+    const f = fx.find(e => e.front); if (f){ const ns = G.front(x, f.front, !!f.back).map(y => esc(y.u.name)); out.push(`身${f.back ? "后" : "前"}是 ${ns.join("、") || "空的"}`); }
+    if (fx.some(e => e.tr === "row")) out.push(`同一行 ${G.row(x)} 人`);
+    if (fx.some(e => e.k === "cap" && e.to === "near")) out.push(`周围八格有 ${xs.filter(y => y !== x && G.near(x, y)).length} 人`);
+    if (on && on.level > 0 && x.bonds.includes("阿戈尔")){ const y = G.front(x, 1)[0]; if (y && eat.has(y) && !eat.has(x)) out.push(`<span class="warn">开战时吞噬 ${esc(y.u.name)}</span>`); }
+    return out.length ? `<div><b>${esc(x.u.name)}</b> ${out.join("，")}</div>` : ""; }).join("");
+}
+function renderPos(){
+  const us = S.field.slice(0, fieldCap()), n = us.filter(Boolean).length, box = $("posBox"), un = us.map((u, i) => [u, i]).filter(x => x[0] && !x[0].pos), sel = posSel != null && us[posSel];
+  if (!n){ box.innerHTML = '<div class="muted">战场上还没有干员</div>'; return; }
+  const R = placed(S.field) ? stackPlan() : null, F = R && R.final.ex;
+  box.innerHTML = `<div class="pgr"><label>地图<select data-pm="1">${mapOpts()}</select></label><div style="align-self:end"><button type="button" class="primary" data-pauto="1">自动排位</button></div></div>
+    <div class="muted" style="font-size:12px;margin:6px 0">正在排：${S.stage}。自动排位按${S.stack.want.length ? S.stack.want.map(b => `【${esc(b)}】`).join("") : "总"}层数最高来排（目标在「推荐阵容」里选）。左边是目标点，右边出怪。${MAP_NOTE[S.stack.map] || ""}</div>
+    ${gridHTML(us, S.stack.map)}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center;min-height:30px">${posEdit ? `<span class="muted" style="font-size:12px">点格子切换：不能放 → 地面 → 高台</span>` : sel ? `<b>${esc(sel.name)}</b>${sel.pos ? `<button type="button" data-pturn="1">转向 ${STACK.ARROW[sel.pos.d]}</button><button type="button" data-poff="1">取下</button>` : ""}<span class="muted" style="font-size:12px">点格子放过去</span>` : `<span class="muted" style="font-size:12px">点干员再点格子可以移动，箭头是朝向</span>`}</div>
+    ${un.length ? `<div class="fillc">${un.map(([u, i]) => `<button type="button" data-punit="${i}" class="cnd${posSel === i ? " on" : ""}" style="--tc:${TC[OPS[u.name].tier]}"><img src="${avatar(u.name)}" alt="">${esc(u.name)}</button>`).join("")}</div><div class="muted" style="font-size:12px;margin-top:4px">还有 ${un.length} 人没排位，全部排好才按站位计算</div>` : ""}
+    ${R ? `<h3>按这个站位，进入领袖战时</h3><div class="sks">${[...LAYER_BONDS].filter(b => F[b] > 0).sort((a, b) => F[b] - F[a]).map(b => `<div>${esc(b)}<b>${Math.round(F[b])}</b></div>`).join("") || '<span class="muted">没有叠层</span>'}</div><div style="font-size:13px;line-height:1.7">${relLines(us)}</div>` : ""}
+    <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap"><button type="button" data-pedit="1" class="${posEdit ? "on" : ""}">${posEdit ? "改完了" : "修正格子"}</button>${tileEdits()[S.stack.map] ? '<button type="button" data-preset2="1">恢复这张图</button>' : ""}<button type="button" data-pclear="1">清空站位</button></div>
+    <div class="muted" style="font-size:12px;margin-top:6px"><span class="lgd t-g"></span>地面 <span class="lgd t-h"></span>高台 <span class="lgd t-f"></span>围栏 <span class="lgd t-o"></span>负面地形。格子是照 PRTS 地图图片抄的，围栏格能不能放图片上看不出来，自动排位会尽量避开。和游戏里不一样就点「修正格子」改。</div>`;
+}
+// 目标：选中的盟约，没选就是全部已激活的盟约
+const wantSet = () => new Set(S.stack.want);
+function autoPlace(units, bench, id, bal){
+  const st = S.stage, B = {field:units.map(u => ({...u, pos:undefined})).concat(Array(9).fill(null)).slice(0, 9), bench:bench.concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE)};
+  const b0 = stackBoard(st, B), M = modelOf({board:() => ({...b0})}), top = Math.max(1, ...b0.field.map(x => x.dmg));
+  return STACK.place(b0.field, tilesOf(id), geo => { const L = STACK.quick(M, b0.field, b0.bench, geo); return Object.entries(L).reduce((a, [b, v]) => a + (!M.want.size || M.want.has(b) ? v : 0), 0); }, {keep:x => bal ? 1e5 : x.dmg / top * .01});
+}
+function modelOf(o = {}){
+  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14)), a = Math.max(1, Math.min(last - 1, Math.round(+K.start[S.stage]) || 1)), rs = Array.from({length:last - a}, (_, i) => a + i), mean = f => rs.reduce((x, r) => x + f(r), 0) / rs.length;
+  const en = mean(stackEnemies), sec = mean(r => roundLimit(r)) * Math.max(0, +K.secs || 0) / 100;
+  return {want:wantSet(), rounds:last - a + 1, first:a, sec, balance:!!K.rBal,
+    cfg:{base:{}, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:{}, strat:S.strat, enemies:() => en, secs:() => sec}, ...o};
+}
+// ===== 推荐阵容 =====
+let srec = {busy:false, pct:0, list:null, key:"", stop:false};
+const srecKey = () => JSON.stringify([S.stack.want, S.stack.rTier, S.stack.rElite, S.stack.rBench, S.stack.rLock, S.stack.rBal, S.stack.map, S.stack.start[S.stage], S.stack.last, S.stage, S.strat, S.deploy9, PLAN.banCore, PLAN.banSub]);
+function srecModel(){
+  const K = S.stack, cap = fieldCap(), el = K.rElite === "1", T0 = +K.rTier || 6, M = modelOf(), snap = {field:S.field, bench:S.bench}, U = {};
+  const mk = (u, lock) => { const o = OPS[u.name], elite = !!u.elite, fx = STACK.parse(elite && o.trait_elite || o.trait), cast = fx.filter(e => e.tr === "cast" && !e.trOf), src = statSrc(u.name) || {};
+    let best = null;   // 靠开技能叠层的：挑叠得最多的技能，一样多就用默认技能
+    (cast.length && u.skill === undefined ? [undefined, 0, 1, 2] : [u.skill]).forEach(sk => { const v = {...u, skill:sk}; S.field = [v].concat(Array(8).fill(null)); S.bench = Array(BENCH_SIZE).fill(null);
+      const R = CALC.evaluate(v, {zone:"field", idx:0}, {...ctxFor(compute()), horizon:130}); if (R.error || sk !== undefined && R.skIdx !== sk) return;
+      const n = R.imp.filter(p => p.t < M.sec).length, val = Math.max(0, ...cast.map(e => Math.min(e.n * n, e.cap || 1e9)));
+      if (!best || val > best.val + 1e-9) best = {val, sk, R, times:R.imp.map(p => p.t)}; });
+    const R = best && best.R;
+    return {id:u.name, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite, bonds:unitBonds(u).base.concat(unitBonds(u).iso), fx:o.wild ? [] : fx, fx0:o.wild ? [] : STACK.parse(o.trait), rec:0, sup:0, eq:(u.equips || []).filter(Boolean).length, melee:src.pos === "近战位", tank:src.cls === "重装",
+      dmg:R && !R.heal ? Math.max(0, R.avg) || 0 : 0, share:0, casts:s => best ? best.times.filter(t => t < s).length : 0, unit:{...u, skill:best && best.sk !== undefined ? best.sk : u.skill}, lock}; };
+  try {
+    const cur = K.rLock ? S.field.slice(0, cap).filter(Boolean) : [], names = new Set(cur.map(u => u.name));
+    M.lock = cur.map(u => { const x = mk({...u, equips:(u.equips || []).slice()}, true); return x; });
+    M.pool = D.operators.filter(o => !names.has(o.name) && !opBanned(o.name) && tierOf(o.name) <= T0 && (!STRAT_ONLY[o.name] || STRAT_ONLY[o.name] === S.strat)).map(o => mk({name:o.name, elite:el, equips:[]}));
+  } finally { S.field = snap.field; S.bench = snap.bench; }
+  M.n = Math.min(cap, M.lock.length + M.pool.length); M.nb = Math.min(BENCH_SIZE, Math.max(0, +K.rBench || 0));
+  M.need = b => b === "绝技" ? 0 : THRESH[b] ? THRESH[b][0] : 0;
+  M.dmgRef = M.pool.concat(M.lock).map(u => u.dmg).sort((a, b) => b - a).slice(0, 12).reduce((a, x) => a + x, 0) / 12 * M.n * .55 || 1;
+  const coreS = new Set(CORE), subS = new Set(SUBS), T = {}; Object.keys(THRESH).forEach(b => T[b] = bondBanned(b) ? [] : THRESH[b]);
+  // 与 compute() 相同的激活规则，省掉界面用的部分
+  M.board = (field, bench) => { const c = {}, seen = {};
+    const add = (u, only) => u.bonds.forEach(b => { if (only && !BENCH_COUNTS.has(b)) return; const k = b + "|" + u.name; if (!seen[k]){ seen[k] = 1; c[b] = (c[b] || 0) + 1; } });
+    let sum = 0, e = 0; field.forEach(u => { add(u); sum += u.dmg; if (u.elite) e++; }); bench.forEach(u => add(u, true)); c["绝技"] = e;
+    const harm = (c["调和"] || 0) >= 1, lv = {};
+    for (const b in c){ const n = c[b] + (harm && coreS.has(b) ? 1 : 0); let l = 0; for (const t of T[b] || []) if (n >= t) l++; if (b === "独行" && c[b] !== 1) l = 0; lv[b] = l; }
+    field.forEach(u => u.share = u.dmg / (sum || 1));
+    return {key:S.stage, field, bench, level:b => lv[b] || 0, core:coreS, sub:subS, uses:LAYER_BONDS}; };
+  // 吞噬会让被吞的人不参战：兼顾输出时不算这部分
+  if (M.balance && (M.cfg.ov["吞噬"] ?? "") === "") M.cfg.ov = {...M.cfg.ov, 吞噬:0};
+  M.themes = byB => { const okB = b => (byB[b] || []).length + M.lock.filter(u => u.bonds.includes(b)).length >= M.need(b) && !bondBanned(b), w = [...M.want].filter(okB);
+    if (w.length){ const mates = CORE.concat(SUBS).filter(b => okB(b) && LAYER_BONDS.has(b) && !w.includes(b)); const out = [w, w]; for (let i = 0; i < 4; i++) out.push(w.concat(mates[(i * 5) % Math.max(1, mates.length)] || [])); return out; }
+    return CORE.filter(okB).map(b => [b]).concat([[]]); };
+  return M;
+}
+// 用完整的叠层预估（真实伤害占比、站位）复算一套阵容
+function srecEval(field, bench, stage = S.stage){
+  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14)), a = Math.max(1, Math.min(last - 1, Math.round(+K.start[stage]) || 1));
+  const B = {field:field.concat(Array(9).fill(null)).slice(0, 9), bench:bench.concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE)}, bd = stackBoard(stage, B);
+  const R = STACK.run({first:a, last, base:{}, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:{}, strat:S.strat, enemies:stackEnemies, secs:r => roundLimit(r) * Math.max(0, +K.secs || 0) / 100}, () => bd);
+  const on = {}; [...LAYER_BONDS].forEach(b => { if (bd.level(b) > 0 && (R.final.ex[b] || 0) > 0) on[b] = {ex:R.final.ex[b], lo:R.final.lo[b] || 0, hi:R.final.hi[b] || 0}; });
+  const w = wantSet(), sum = k => Object.entries(on).reduce((t, [b, v]) => t + (!w.size || w.has(b) ? v[k] : 0), 0);
+  return {on, sum:sum("ex"), lo:sum("lo"), hi:sum("hi"), first:a, last, dps:bd.field.reduce((t, x) => t + x.dmg, 0)};
+}
+async function runSrec(){
+  if (srec.busy){ srec.stop = true; return; }
+  const key = srecKey(), M = srecModel(), id = S.stack.map, bal = S.stack.rBal;
+  if (!M.pool.length && !M.lock.length) return toast("没有可用的干员");
+  srec = {busy:true, pct:0, list:null, key, stop:false}; renderSrec();
+  const it = STACK.search(M, {runs:M.want.size ? 6 : 13, steps:1500}); let res = null, shown = 0;
+  while (true){ const t0 = performance.now(); let x; do { x = it.next(); } while (!x.done && performance.now() - t0 < 30);
+    if (x.done){ res = x.value; break; } if (srec.stop) break;
+    if (x.value - shown > .01){ shown = x.value; const el = $("srecPct"); if (el) el.style.width = Math.round(x.value * 60) + "%"; }
+    await new Promise(r => setTimeout(r, 0)); }
+  // 挑 3 套差别明显的，按真实站位逐个换人精修
+  const diff = (a, b) => a.field.filter(u => !b.field.some(v => v.name === u.name)).length, starts = [], tiles = tilesOf(id);
+  (res || []).forEach(x => { if (starts.length < 3 && starts.every(y => diff(x, y) >= 2)) starts.push(x); });
+  const fin = (res || []).slice(0, 6);
+  for (let i = 0; i < starts.length && !srec.stop; i++){ const g = STACK.refine(M, tiles, starts[i]), end = performance.now() + (i ? 1500 : 3000); let best = null, x;
+    while (!srec.stop){ const t0 = performance.now(); do { x = g.next(); if (x.value) best = x.value; } while (!x.done && performance.now() - t0 < 30);
+      if (x.done || performance.now() > end) break; await new Promise(r => setTimeout(r, 0)); }
+    if (best && best.P) fin.unshift(best); const el = $("srecPct"); if (el) el.style.width = 60 + Math.round((i + 1) / starts.length * 38) + "%"; }
+  if (srec.stop || srecKey() !== key){ srec = {busy:false, pct:0, list:null, key:"", stop:false}; renderSrec(); return; }
+  // 排位后复算，再挑 3 套差别明显的
+  const list = [];
+  for (const x of fin){
+    const f = x.field.map(u => ({...u.unit})), b = x.bench.map(u => ({...u.unit, pos:undefined})), P = autoPlace(f, b, id, bal);
+    if (P) f.forEach((u, i) => u.pos = P[i]);
+    list.push({f, b, ok:!!P, ...srecEval(f, b)}); await new Promise(r => setTimeout(r, 0));
+  }
+  const val = x => bal ? x.sum * (.45 + .55 * Math.min(1, x.dps / Math.max(1, ...list.map(y => y.dps)))) : x.sum, out = [];
+  list.sort((a, b) => val(b) - val(a)).forEach(x => { if (x.sum > 0 && out.length < 3 && out.every(y => x.f.filter(u => !y.f.some(v => v.name === u.name)).length >= 2)) out.push(x); });
+  srec = {busy:false, pct:1, list:out, key, stop:false}; renderSrec();
+}
+function renderSrec(){
+  if ($("tab-stack").hidden || skView !== "rec") return;
+  const K = S.stack, box = $("srecBox"), sel = (k, os) => `<select data-sr="${k}">${os.map(([v, t]) => `<option value="${v}"${String(K[k]) === String(v) ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+  const chips = bs => bs.filter(b => LAYER_BONDS.has(b) && (!bondBanned(b) || K.want.includes(b))).map(b => `<button type="button" class="pb goal ${K.want.includes(b) ? "on" : ""}" data-sw="${esc(b)}">${esc(b)}</button>`).join("");
+  const last = +K.last || 14, stale = srec.list && srec.key !== srecKey();
+  box.innerHTML = `<div class="ph">想把哪些盟约叠高 <small>不选 = 所有已激活盟约的总层数</small></div><div class="pbs">${chips(CORE)}</div><div class="pbs" style="margin-top:6px">${chips(SUBS)}</div>
+    <div class="pgr"><label>干员最高阶级${sel("rTier", [1,2,3,4,5,6].map(t => [t, "≤ " + TIERS[t-1]]))}</label><label>精锐${sel("rElite", [["0","全部按初始"],["1","全部按精锐"]])}</label>
+      <label>整备区放几人${sel("rBench", [0,1,2,3,4,5,6,7,8].map(n => [n, n + " 人"]))}</label><label>地图<select data-pm="1">${mapOpts()}</select></label></div>
+    <div style="display:grid;gap:6px;margin:10px 0;font-size:13px"><label><input type="checkbox" data-src="rBal"${K.rBal ? " checked" : ""}> 兼顾输出（伤害太低的阵容会扣分，也不让【阿戈尔】吞噬队友）</label>
+      <label><input type="checkbox" data-src="rLock"${K.rLock ? " checked" : ""}> 保留场上现有的干员，只补空位</label></div>
+    <div class="muted" style="font-size:12px">给「${S.stage}」找：第 ${K.start[S.stage]} 回合成型，算到第 ${last} 回合领袖轮。被禁的盟约按「对局规划」里的设置排除。</div>
+    <div style="margin:8px 0"><button type="button" class="primary" data-srun="1">${srec.busy ? "停止" : "开始找"}</button></div>
+    ${srec.busy ? `<div class="srp"><div id="srecPct" style="width:0"></div></div><div class="muted" style="font-size:12px">正在找，电脑上约 10 秒，手机上更久</div>` : ""}
+    ${stale ? `<div class="warn" style="font-size:12px;margin-bottom:6px">条件改过了，下面是之前的结果</div>` : ""}
+    ${srec.list ? srec.list.length ? srec.list.map((x, i) => `<div class="libc" style="margin-bottom:10px"><div class="lh"><b>方案 ${i + 1}</b><span class="muted" style="font-size:12px">${K.want.length ? "目标" : "总"}层数 <b style="color:var(--text)">${Math.round(x.sum)}</b>（${Math.round(x.lo)}~${Math.round(x.hi)}） · DPS ${f0(x.dps)}</span><span style="flex:1"></span><button type="button" class="primary" data-srl="${i}">放上${S.stage}</button></div>
+      <div class="cb">${Object.entries(x.on).sort((a, b) => b[1].ex - a[1].ex).map(([b, v]) => `<span class="on ${CORE.includes(b) ? "core" : ""}">${esc(b)}<b>${Math.round(v.ex)}</b></span>`).join("")}</div>
+      ${teamRow(x.f.map(u => u.name))}${x.b.length ? `<div class="muted" style="font-size:12px;margin-top:6px">整备区</div>${teamRow(x.b.map(u => u.name))}` : ""}
+      ${x.ok ? gridHTML(x.f, S.stack.map, {mini:true}) : '<div class="warn" style="font-size:12px">这张图放不下这套阵容</div>'}</div>`).join("") : '<div class="muted">没有找到能叠层的阵容，放宽阶级或换个盟约试试；目标盟约如果在「对局规划」里被禁了也找不到。</div>' : ""}
+    <details style="margin-top:8px;font-size:12px"><summary>怎么找的</summary><ul class="muted" style="padding-left:18px"><li>从可用干员里反复换人比较期望层数，再在地图上排格子和朝向、带着站位再逐个换人，最后用「预估」同样的算法复算。不保证是绝对最优。方案按层数排；勾了兼顾输出时，伤害低的往后排。</li>
+      <li>假设这套阵容在成型回合就齐了，没算凑齐它要花多少资金。拿不齐就调低阶级，或勾选保留现有干员。</li><li>战斗中的触发次数是估计值，会影响排名；括号里是下限和上限。</li><li>推荐的是叠层，不检查能不能守住。放上去后看一下领袖模拟和 DPS。</li></ul></details>`;
 }
 
 function skillCell(R, dps, burst, charge){
@@ -1424,7 +1590,7 @@ const RULES_HTML = `
   <li><b>技能怎么算</b>：持续伤害（场地、中毒、浮游单元）、连击、弹药、第二次开启的加强、持续时间无限的技能都按时间算；几率触发的按期望值；给敌人的减防、减抗、易伤和给队友的鼓舞只在技能开着的时候生效，同类取最高。需要特定条件的加成默认不勾，在干员详情里可以自己勾上。没算进去的部分会在干员详情里写「未计入」。</li>
   <li><b>能否通过</b>：PRTS 记载领袖轮作战时长上限 120 秒（所有模式相同），计时结束后战斗继续，但每超时 1 秒扣 1 点目标生命值（所有玩家剩余目标生命值合并）。模拟器据此判定：限时内击杀 = 完美；超时秒数 &lt; 剩余目标生命值 = 能过但扣血；否则失败。“需要 ×k 倍”是把全队输出整体放大后二分求出的倍率，考虑了技能节奏和阶段减伤。</li>
   <li><b>回合模拟</b>：回合时限取自 PRTS（1～2 回合 45 秒、3～5 回合 55 秒、6 回合 70 秒、7～8 回合 85 秒、9～10 回合 95 秒、11～13 回合 115 秒）。敌人池为当前赛季「规程」的战术特训敌人（按类别），属性取自敌人页面；2024 模板来自第一期「敌人一览」的回合详情（敌人组与现赛季不同，只作参考）。全队输出按时间分给各种敌人，总用时与时限比较；空中敌人只计远程位干员（及特性写明可远程攻击的近战位）的输出；输出不足时按“先打最快能打死的”估算漏怪数，每只扣 1 点目标生命值（每回合最多 10）。不模拟出怪节奏、走位、阻挡、分路和敌人技能。</li>
-  <li><b>叠层预估</b>（盟约 / 计算 → 叠层预估）：按前期 / 过渡 / 终局站位逐回合算每个盟约叠多少层，给出进入领袖战时的期望层数和范围，可以一键填入层数设置。相邻干员和触发次数可以改，算法写在页面底部。</li>
+  <li><b>叠层预估</b>（盟约 / 计算 → 叠层预估）：按前期 / 过渡 / 终局站位逐回合算每个盟约叠多少层，给出进入领袖战时的期望层数和范围，可以一键填入层数设置。相邻干员和触发次数可以改，算法写在页面底部。「站位」里选地图，自动或手动排格子和朝向；「推荐阵容」按总层数或指定盟约的层数找阵容并排好位。</li>
   <li><b>简洁 / 完整</b>：战场右上角切换。简洁版只显示头像和盟约汇总（已激活的、差 1~2 人的），点头像回到完整版并打开该干员明细。<b>阵容库</b>（顶部按钮 / 手机底栏）用简洁版列出所有保存的阵容，可直接载入或删除。</li>
   <li><b>前期 / 过渡 / 终局</b>：战场上方切换。每个阵容有三套站位，盟约、DPS、装备推荐都按当前阶段计算，保存和阵容库会保留所有阶段。「复制到…」把当前阶段整套复制到另一个阶段，方便在前期基础上改出过渡。</li>
   <li><b>备选干员</b>：点开干员明细，在「备选干员」里给这个位置加最多 4 个替补（没拿到或被禁时用谁顶上），点「换上」直接替换（保留精锐和装备，原来的人留作备选）。</li>
@@ -2339,6 +2505,37 @@ $("tabs").addEventListener("click", e => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x===b));
   ["bonds","layers","stack","dps","plan"].forEach(t => $("tab-"+t).hidden = t !== b.dataset.tab);
   render();
+});
+// 站位与推荐阵容
+$("tab-stack").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset, us = S.field, K = S.stack;
+  if (d.skv){ skView = d.skv; posSel = null; posEdit = false; renderStack(); return; }
+  if (d.sw){ K.want = K.want.includes(d.sw) ? K.want.filter(x => x !== d.sw) : K.want.concat(d.sw); render(); return; }
+  if (d.srun) return void runSrec().catch(err => { console.error(err); srec = {busy:false, pct:0, list:null, key:"", stop:false}; renderSrec(); toast("计算出错，换个条件再试"); });
+  if (d.srl){ const x = srec.list[+d.srl]; if (!x) return; if (us.some(Boolean) && !confirm(`用这套阵容替换「${S.stage}」的战场和整备区？`)) return;
+    S.field = x.f.map(u => ({...u, equips:(u.equips || []).slice()})).concat(Array(9).fill(null)).slice(0, 9); S.bench = x.b.map(u => ({...u, equips:[]})).concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE);
+    selected = null; posSel = null; skView = "pos"; render(); toast(`已放上${S.stage}，站位也排好了`); return; }
+  if (d.pauto){ const ix = us.slice(0, fieldCap()).map((u, i) => u ? i : -1).filter(i => i >= 0), P = autoPlace(ix.map(i => us[i]), S.bench.filter(Boolean), K.map, true);
+    if (!P) return toast("这张图放不下这套阵容"); ix.forEach((i, k) => us[i] = {...us[i], pos:P[k]}); posSel = null; render(); return; }
+  if (d.pedit){ posEdit = !posEdit; posSel = null; renderPos(); return; }
+  if (d.preset2){ const t = tileEdits(); delete t[K.map]; store.set("wsxy-tiles", t); renderPos(); return; }
+  if (d.pclear){ us.forEach((u, i) => { if (u) { us[i] = {...u}; delete us[i].pos; } }); posSel = null; render(); return; }
+  if (d.punit){ posSel = posSel === +d.punit ? null : +d.punit; renderPos(); return; }
+  if (d.pturn && us[posSel]){ const p = us[posSel].pos; us[posSel] = {...us[posSel], pos:{...p, d:(p.d + 1) % 4}}; render(); return; }
+  if (d.poff && us[posSel]){ us[posSel] = {...us[posSel]}; delete us[posSel].pos; render(); return; }
+  if (d.cell){ const [r, c] = d.cell.split(",").map(Number), t = tilesOf(K.map)[r][c];
+    if (posEdit){ const T = tileEdits(), m = T[K.map] = {...(T[K.map] || {})}, nx = t === "." ? "g" : t === "h" ? "." : "h"; if (STACK.MAPS[K.map][r][c] === nx) delete m[d.cell]; else m[d.cell] = nx; if (!Object.keys(m).length) delete T[K.map]; store.set("wsxy-tiles", T); renderPos(); return; }
+    const at = us.findIndex((u, i) => i < fieldCap() && u && u.pos && u.pos.r === r && u.pos.c === c);
+    if (posSel == null || !us[posSel]){ if (at >= 0){ posSel = at; renderPos(); } return; }
+    if (at === posSel){ posSel = null; renderPos(); return; }
+    const can = (u, t) => t !== "." && !(t === "h" && (statSrc(u.name) || {}).pos === "近战位"), me = us[posSel], old = me.pos;
+    if (!can(me, t)) return toast(t === "." ? "这一格不能放" : `${me.name} 是近战位，不能上高台`);
+    if (at >= 0){ const o = us[at]; if (old && !can(o, tilesOf(K.map)[old.r][old.c])) return toast(`${o.name} 是近战位，不能换到高台`); us[at] = {...o}; if (old) us[at].pos = {r:old.r, c:old.c, d:o.pos.d}; else delete us[at].pos; }
+    us[posSel] = {...me, pos:{r, c, d:old ? old.d : 0}}; posSel = null; render(); }
+});
+$("tab-stack").addEventListener("change", e => {
+  const d = e.target.dataset, K = S.stack;
+  if (d.pm){ K.map = e.target.value; render(); } else if (d.sr){ K[d.sr] = d.sr === "rElite" ? e.target.value : +e.target.value; render(); } else if (d.src){ K[d.src] = e.target.checked; render(); }
 });
 // 叠层预估
 $("stackBox").addEventListener("change", e => {
