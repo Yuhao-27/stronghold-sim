@@ -678,6 +678,9 @@ function unitBonds(u){
   }
   return {base, iso};
 }
+// 对局规划、推荐和叠层预估里，本局被禁的盟约按无法激活算；战场面板照常显示，只加提示
+let banOn = false;
+const withBan = fn => { const k = banOn; banOn = true; try { return fn(); } finally { banOn = k; } };
 function compute(){
   const cap = fieldCap();
   const field = S.field.slice(0,cap).map((u,i)=>u?{u,i,zone:"field"}:null).filter(Boolean);
@@ -701,13 +704,13 @@ function compute(){
   // 独行：恰好 1 名
   const solo = res["独行"];
   // 调和：激活时核心盟约激活人数 +1（对场上已有成员的核心盟约生效）
-  const harmonyOn = res["调和"].count >= 1;
+  const off = b => banOn && bondBanned(b), harmonyOn = res["调和"].count >= 1 && !off("调和");
   if (harmonyOn) CORE.forEach(c => { if (res[c].count >= 1) res[c].bonus = 1; });
   Object.values(res).forEach(r => {
     const t = THRESH[r.name], n = r.count + r.bonus;
     r.total = n;
     r.level = t.filter(x => n >= x).length;
-    if (r.name === "独行" && r.count !== 1) r.level = 0;
+    if (r.name === "独行" && r.count !== 1 || off(r.name)) r.level = 0;
   });
   return {res, harmonyOn, fieldN: field.length};
 }
@@ -836,6 +839,7 @@ function renderBonds(state){
       }
     }
     if (r.bonus) notes.push("含【调和】+1");
+    if (r.level > 0 && bondBanned(r.name)) notes.push("本局已禁用，实际无法激活（对局规划、推荐和叠层预估按不激活算）");
     if (r.name==="独行" && r.count>1) notes.push("在场有不同名的【独行】干员，效果失效");
     if (r.name==="绝技") notes.push("按场上精锐干员数量计算");
     const hasLayer = /层数|层>/.test(b.effect);
@@ -918,7 +922,7 @@ function calcHTML(u){
       <label>技力回复<select data-skp="sp">${["自动回复","攻击回复","受击回复","被动"].map(x=>`<option ${x===SP.sp?"selected":""}>${x}</option>`).join("")}</select></label>
       <label>每次攻击倍率 %${num("hitScale", SP.hitScale, 5)}</label>
       <label>每次攻击段数${num("hits", SP.hits)}</label>
-      <label>攻击目标数${num("targets", SP.targets)}</label>
+      <label>攻击目标数${SP.targets >= 99 ? "· 99=范围内全部" : ""}${num("targets", SP.targets)}</label>
       <label>开启时爆发 %${num("burst", SP.burst, 10)}</label>
       <label>技能伤害类型<select data-skp="type">${[["","默认"],["物理","物理"],["法术","法术"],["真实","真实"]].map(([v,t])=>`<option value="${v}" ${v===SP.type?"selected":""}>${t}</option>`).join("")}</select></label>
       ${chk("charge", SP.charge, "蓄力型（下次攻击）")}
@@ -930,7 +934,7 @@ function calcHTML(u){
     const defOff = r.cond && !r.defOn;
     const on = defOff ? (u.conds||{})[r.key] === true : (u.conds||{})[r.key] !== false;
     return `<div class="effrow ${r.cond?"cond":""} ${on?"":"off"}"><input type="checkbox" data-cond="${esc(r.key)}" data-def="${defOff?0:1}" ${on?"checked":""}>
-      <div><span class="es">${esc(r.src)}</span>${r.defOn==="enemy"?'<span class="tag-c">敌人减益</span>':r.defOn==="stack"?'<span class="tag-c">按叠满算</span>':r.defOn==="boss"?'<span class="tag-c">打领袖时满足</span>':r.defOn?'<span class="tag-c">需站在旁边</span>':r.cond?'<span class="tag-c">条件</span>':""} ${esc(r.text)}
+      <div><span class="es">${esc(r.src)}</span>${r.defOn==="enemy"?'<span class="tag-c">敌人减益</span>':r.defOn==="stack"?'<span class="tag-c">按叠满算</span>':r.defOn==="boss"?'<span class="tag-c">打领袖时满足</span>':r.defOn==="pos"?'<span class="tag-c">按身前没人算</span>':r.defOn?'<span class="tag-c">需站在旁边</span>':r.cond?'<span class="tag-c">条件</span>':""} ${esc(r.text)}
       <div class="ep">${r.items.map(it=>esc(it.desc)+(it.skillOnly?"（技能期间）":"")).join("；")}</div></div></div>`;
   }).join("");
   const mn = u.manual || {};
@@ -987,14 +991,18 @@ const STACK_EN = {}; Object.values(ENEMIES.r2024 || {}).forEach(g => g.forEach(x
 const stackEnemies = r => { if (S.stack.enemies !== "" && S.stack.enemies != null) return +S.stack.enemies || 0;
   const ks = Object.keys(STACK_EN).map(Number), a = STACK_EN[r] || STACK_EN[Math.max(...ks.filter(k => k <= r), Math.min(...ks))] || [10]; return a.reduce((x, y) => x + y, 0) / a.length; };
 // 场上每个人都排了位（格子不重复）才按真实站位算；否则相邻关系按下拉框 / 自动挑
-const placed = f => { const us = f.slice(0, fieldCap()).filter(Boolean); return us.length > 0 && us.every(u => u.pos) && new Set(us.map(u => u.pos.r * 9 + u.pos.c)).size === us.length; };
+const posOK = (u, tiles = tilesOf(S.stack.map)) => { const t = u.pos && (tiles[u.pos.r] || [])[u.pos.c]; return !!t && t !== "." && !(t === "h" && (statSrc(u.name) || {}).pos === "近战位"); };
+const placed = f => { const us = f.slice(0, fieldCap()).filter(Boolean), T = tilesOf(S.stack.map); return us.length > 0 && us.every(u => posOK(u, T)) && new Set(us.map(u => u.pos.r * 9 + u.pos.c)).size === us.length; };
 function stackBoard(st, B){
   const snap = {field:S.field, bench:S.bench};
   try {
     S.field = B.field; S.bench = B.bench;
-    const state = compute(), ctx = {...ctxFor(state), horizon:130}, seen = {};
+    const state = withBan(compute), ctx = {...ctxFor(state), horizon:130}, seen = {}, all = B.field.slice(0, fieldCap()).concat(B.bench);
+    // 同名干员按“精锐在前”编号，换位置编号不变
+    const rank = u => { const same = all.filter(x => x && x.name === u.name); return same.filter(x => x.elite).concat(same.filter(x => !x.elite)).indexOf(u) + 1; };
     const mk = (u, zone, i) => {
-      const o = OPS[u.name], st0 = statSrc(u.name) || {}, k = seen[u.name] = (seen[u.name] || 0) + 1, {base, iso} = unitBonds(u), eq = u.equips.filter(Boolean);
+      const o = OPS[u.name], st0 = statSrc(u.name) || {}, k = seen[u.name + rank(u)] ? "b" + i : rank(u), {base, iso} = unitBonds(u), eq = u.equips.filter(Boolean);
+      seen[u.name + rank(u)] = 1;
       const x = {id:u.name + "#" + k, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite:!!u.elite, bonds:base.concat(iso), eq:eq.length, share:0, dmg:0, pos:u.pos, melee:st0.pos === "近战位", tank:st0.cls === "重装", casts:() => 0,
         fx: o.wild ? [] : STACK.parse(u.elite && o.trait_elite || o.trait), fx0: o.wild ? [] : STACK.parse(o.trait),
         rec:eq.filter(e => e === "卫戍推荐信").length, sup:eq.includes("多功能补剂") ? 12 : 0};
@@ -1019,7 +1027,7 @@ function stackPlan(){
     enemies:stackEnemies, secs:r => roundLimit(r) * Math.max(0, +K.secs || 0) / 100};
   return {bs, cfg, ...STACK.run(cfg, boardAt)};
 }
-const AT_CN = {enter:"进入休整期", prep:"休整期结束", battle:"战斗中", gain:"获得时", regain:"进入休整期触发“获得时”", copy:"休整期结束"};
+const AT_CN = {refresh:"刷新时", enter:"进入休整期", prep:"休整期结束", battle:"战斗中", gain:"获得时", regain:"进入休整期触发“获得时”", copy:"休整期结束"};
 function renderStack(){
   if ($("tab-stack").hidden) return;
   document.querySelectorAll("#skSeg [data-skv]").forEach(b => b.classList.toggle("on", b.dataset.skv === skView));
@@ -1087,21 +1095,22 @@ function gridHTML(us, id, o = {}){
 const relNeed = u => { const fx = STACK.parse(u.elite && OPS[u.name].trait_elite || OPS[u.name].trait); return fx.some(e => e.front || e.tr === "row" || e.k === "cap" && e.to === "near") || OPS[u.name].bonds.includes("阿戈尔"); };
 function relLines(us){
   if (!placed(us.concat(Array(9).fill(null)).slice(0, 9))) return "";
-  const xs = us.filter(Boolean).map(u => ({u, bonds:unitBonds(u).base, pos:u.pos})), G = STACK.geoOf(xs, x => x.pos), on = compute().res["阿戈尔"], eat = G.eaten();
-  return xs.filter(x => !isWild(x.u) && relNeed(x.u)).map(x => { const fx = STACK.parse(x.u.elite && OPS[x.u.name].trait_elite || OPS[x.u.name].trait), out = [];
+  const xs = us.filter(Boolean).map(u => ({u, bonds:unitBonds(u).base.concat(unitBonds(u).iso), pos:u.pos})), G = STACK.geoOf(xs, x => x.pos), on = withBan(compute).res["阿戈尔"], eat = G.eaten();
+  return xs.filter(x => !isWild(x.u) && (relNeed(x.u) || x.bonds.includes("阿戈尔"))).map(x => { const fx = STACK.parse(x.u.elite && OPS[x.u.name].trait_elite || OPS[x.u.name].trait), out = [];
     const f = fx.find(e => e.front); if (f){ const ns = G.front(x, f.front, !!f.back).map(y => esc(y.u.name)); out.push(`身${f.back ? "后" : "前"}是 ${ns.join("、") || "空的"}`); }
     if (fx.some(e => e.tr === "row")) out.push(`同一行 ${G.row(x)} 人`);
     if (fx.some(e => e.k === "cap" && e.to === "near")) out.push(`周围八格有 ${xs.filter(y => y !== x && G.near(x, y)).length} 人`);
-    if (on && on.level > 0 && x.bonds.includes("阿戈尔")){ const y = G.front(x, 1)[0]; if (y && eat.has(y) && !eat.has(x)) out.push(`<span class="warn">开战时吞噬 ${esc(y.u.name)}</span>`); }
+    if (on && on.level > 0 && x.bonds.includes("阿戈尔")){ const y = [...eat.keys()].find(y => eat.get(y) === x); if (y) out.push(`<span class="warn">开战时吞噬 ${esc(y.u.name)}</span>`); }
     return out.length ? `<div><b>${esc(x.u.name)}</b> ${out.join("，")}</div>` : ""; }).join("");
 }
 function renderPos(){
-  const us = S.field.slice(0, fieldCap()), n = us.filter(Boolean).length, box = $("posBox"), un = us.map((u, i) => [u, i]).filter(x => x[0] && !x[0].pos), sel = posSel != null && us[posSel];
+  const us = S.field.slice(0, fieldCap()), n = us.filter(Boolean).length, box = $("posBox"), un = us.map((u, i) => [u, i]).filter(x => x[0] && !x[0].pos), wrong = us.filter(u => u && u.pos && !posOK(u)), sel = posSel != null && us[posSel];
   if (!n){ box.innerHTML = '<div class="muted">战场上还没有干员</div>'; return; }
   const R = placed(S.field) ? stackPlan() : null, F = R && R.final.ex;
   box.innerHTML = `<div class="pgr"><label>地图<select data-pm="1">${mapOpts()}</select></label><div style="align-self:end"><button type="button" class="primary" data-pauto="1">自动排位</button></div></div>
     <div class="muted" style="font-size:12px;margin:6px 0">正在排：${S.stage}。自动排位按${S.stack.want.length ? S.stack.want.map(b => `【${esc(b)}】`).join("") : "总"}层数最高来排（目标在「推荐阵容」里选）。左边是目标点，右边出怪。${MAP_NOTE[S.stack.map] || ""}</div>
     ${gridHTML(us, S.stack.map)}
+    ${wrong.length ? `<div class="warn" style="font-size:12px">${wrong.map(u => esc(u.name)).join("、")} 所在的格子在这张图上不能放，重新排位后才按站位计算</div>` : ""}
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center;min-height:30px">${posEdit ? `<span class="muted" style="font-size:12px">点格子切换：不能放 → 地面 → 高台</span>` : sel ? `<b>${esc(sel.name)}</b>${sel.pos ? `<button type="button" data-pturn="1">转向 ${STACK.ARROW[sel.pos.d]}</button><button type="button" data-poff="1">取下</button>` : ""}<span class="muted" style="font-size:12px">点格子放过去</span>` : `<span class="muted" style="font-size:12px">点干员再点格子可以移动，箭头是朝向</span>`}</div>
     ${un.length ? `<div class="fillc">${un.map(([u, i]) => `<button type="button" data-punit="${i}" class="cnd${posSel === i ? " on" : ""}" style="--tc:${TC[OPS[u.name].tier]}"><img src="${avatar(u.name)}" alt="">${esc(u.name)}</button>`).join("")}</div><div class="muted" style="font-size:12px;margin-top:4px">还有 ${un.length} 人没排位，全部排好才按站位计算</div>` : ""}
     ${R ? `<h3>按这个站位，进入领袖战时</h3><div class="sks">${[...LAYER_BONDS].filter(b => F[b] > 0).sort((a, b) => F[b] - F[a]).map(b => `<div>${esc(b)}<b>${Math.round(F[b])}</b></div>`).join("") || '<span class="muted">没有叠层</span>'}</div><div style="font-size:13px;line-height:1.7">${relLines(us)}</div>` : ""}
@@ -1113,31 +1122,36 @@ const wantSet = () => new Set(S.stack.want);
 function autoPlace(units, bench, id, bal){
   const st = S.stage, B = {field:units.map(u => ({...u, pos:undefined})).concat(Array(9).fill(null)).slice(0, 9), bench:bench.concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE)};
   const b0 = stackBoard(st, B), M = modelOf({board:() => ({...b0})}), top = Math.max(1, ...b0.field.map(x => x.dmg));
-  return STACK.place(b0.field, tilesOf(id), geo => { const L = STACK.quick(M, b0.field, b0.bench, geo); return Object.entries(L).reduce((a, [b, v]) => a + (!M.want.size || M.want.has(b) ? v : 0), 0); }, {keep:x => bal ? 1e5 : x.dmg / top * .01});
+  return STACK.place(b0.field, tilesOf(id), geo => { const L = STACK.quick(M, b0.field, b0.bench, geo); return Object.entries(L).reduce((a, [b, v]) => a + (!M.want.size || M.want.has(b) ? v : 0), 0); }, {eat:b0.level("阿戈尔") > 0, keep:x => bal ? 1e5 : x.dmg / top * .01});
+}
+// 推荐、自动排位和叠层预估共用同一套回合设置：从成型回合到领袖战，起点层数照「层数设置」
+function stackCfg(stage = S.stage){
+  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14)), first = Math.max(1, Math.min(last, Math.round(+K.start[stage]) || 1)), en = {}, sec = {};
+  for (let r = first; r <= last; r++){ en[r] = stackEnemies(r); sec[r] = roundLimit(r) * Math.max(0, +K.secs || 0) / 100; }
+  return {first, last, base:{...K.base}, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:{}, strat:S.strat, enemies:r => en[r], secs:r => sec[r]};
 }
 function modelOf(o = {}){
-  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14)), a = Math.max(1, Math.min(last - 1, Math.round(+K.start[S.stage]) || 1)), rs = Array.from({length:last - a}, (_, i) => a + i), mean = f => rs.reduce((x, r) => x + f(r), 0) / rs.length;
-  const en = mean(stackEnemies), sec = mean(r => roundLimit(r)) * Math.max(0, +K.secs || 0) / 100;
-  return {want:wantSet(), rounds:last - a + 1, first:a, sec, balance:!!K.rBal,
-    cfg:{base:{}, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:{}, strat:S.strat, enemies:() => en, secs:() => sec}, ...o};
+  const cfg = stackCfg(), n = Math.max(1, cfg.last - cfg.first); let sec = 0; for (let i = 0; i < n; i++) sec += cfg.secs(cfg.first + i) / n;
+  return {want:wantSet(), sec, balance:!!S.stack.rBal, cfg, ...o};
 }
 // ===== 推荐阵容 =====
 let srec = {busy:false, pct:0, list:null, key:"", stop:false};
-const srecKey = () => JSON.stringify([S.stack.want, S.stack.rTier, S.stack.rElite, S.stack.rBench, S.stack.rLock, S.stack.rBal, S.stack.map, S.stack.start[S.stage], S.stack.last, S.stage, S.strat, S.deploy9, PLAN.banCore, PLAN.banSub]);
+const srecKey = () => JSON.stringify([S.stack.want, S.stack.rTier, S.stack.rElite, S.stack.rBench, S.stack.rLock, S.stack.rBal, S.stack.map, S.stack.start[S.stage], S.stack.last, S.stage, S.strat, S.deploy9, PLAN.banCore, PLAN.banSub, S.calc,
+  ["base", "acq", "refresh", "spend", "row", "ov", "enemies", "secs"].map(k => S.stack[k]), tileEdits()[S.stack.map], S.stack.rLock ? S.field.slice(0, fieldCap()) : 0]);
 function srecModel(){
   const K = S.stack, cap = fieldCap(), el = K.rElite === "1", T0 = +K.rTier || 6, M = modelOf(), snap = {field:S.field, bench:S.bench}, U = {};
-  const mk = (u, lock) => { const o = OPS[u.name], elite = !!u.elite, fx = STACK.parse(elite && o.trait_elite || o.trait), cast = fx.filter(e => e.tr === "cast" && !e.trOf), src = statSrc(u.name) || {};
+  const mk = (u, lock, i) => { const o = OPS[u.name], eqs = (u.equips || []).filter(Boolean), elite = !!u.elite, fx = STACK.parse(elite && o.trait_elite || o.trait), cast = fx.filter(e => e.tr === "cast" && !e.trOf), src = statSrc(u.name) || {};
     let best = null;   // 靠开技能叠层的：挑叠得最多的技能，一样多就用默认技能
     (cast.length && u.skill === undefined ? [undefined, 0, 1, 2] : [u.skill]).forEach(sk => { const v = {...u, skill:sk}; S.field = [v].concat(Array(8).fill(null)); S.bench = Array(BENCH_SIZE).fill(null);
-      const R = CALC.evaluate(v, {zone:"field", idx:0}, {...ctxFor(compute()), horizon:130}); if (R.error || sk !== undefined && R.skIdx !== sk) return;
+      const R = CALC.evaluate(v, {zone:"field", idx:0}, {...ctxFor(withBan(compute)), horizon:130}); if (R.error || sk !== undefined && R.skIdx !== sk) return;
       const n = R.imp.filter(p => p.t < M.sec).length, val = Math.max(0, ...cast.map(e => Math.min(e.n * n, e.cap || 1e9)));
       if (!best || val > best.val + 1e-9) best = {val, sk, R, times:R.imp.map(p => p.t)}; });
     const R = best && best.R;
-    return {id:u.name, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite, bonds:unitBonds(u).base.concat(unitBonds(u).iso), fx:o.wild ? [] : fx, fx0:o.wild ? [] : STACK.parse(o.trait), rec:0, sup:0, eq:(u.equips || []).filter(Boolean).length, melee:src.pos === "近战位", tank:src.cls === "重装",
+    return {id:lock ? u.name + "#" + i : u.name, name:u.name, tier:o.wild ? 0 : tierOf(u.name), elite, bonds:unitBonds(u).base.concat(unitBonds(u).iso), fx:o.wild ? [] : fx, fx0:o.wild ? [] : STACK.parse(o.trait), rec:eqs.filter(e => e === "卫戍推荐信").length, sup:eqs.includes("多功能补剂") ? 12 : 0, eq:eqs.length, melee:src.pos === "近战位", tank:src.cls === "重装",
       dmg:R && !R.heal ? Math.max(0, R.avg) || 0 : 0, share:0, casts:s => best ? best.times.filter(t => t < s).length : 0, unit:{...u, skill:best && best.sk !== undefined ? best.sk : u.skill}, lock}; };
   try {
     const cur = K.rLock ? S.field.slice(0, cap).filter(Boolean) : [], names = new Set(cur.map(u => u.name));
-    M.lock = cur.map(u => { const x = mk({...u, equips:(u.equips || []).slice()}, true); return x; });
+    M.lock = cur.map((u, i) => mk({...u, equips:(u.equips || []).slice()}, true, i));
     M.pool = D.operators.filter(o => !names.has(o.name) && !opBanned(o.name) && tierOf(o.name) <= T0 && (!STRAT_ONLY[o.name] || STRAT_ONLY[o.name] === S.strat)).map(o => mk({name:o.name, elite:el, equips:[]}));
   } finally { S.field = snap.field; S.bench = snap.bench; }
   M.n = Math.min(cap, M.lock.length + M.pool.length); M.nb = Math.min(BENCH_SIZE, Math.max(0, +K.rBench || 0));
@@ -1146,9 +1160,9 @@ function srecModel(){
   const coreS = new Set(CORE), subS = new Set(SUBS), T = {}; Object.keys(THRESH).forEach(b => T[b] = bondBanned(b) ? [] : THRESH[b]);
   // 与 compute() 相同的激活规则，省掉界面用的部分
   M.board = (field, bench) => { const c = {}, seen = {};
-    const add = (u, only) => u.bonds.forEach(b => { if (only && !BENCH_COUNTS.has(b)) return; const k = b + "|" + u.name; if (!seen[k]){ seen[k] = 1; c[b] = (c[b] || 0) + 1; } });
+    const add = (u, only) => u.bonds.forEach(b => { if (only && !BENCH_COUNTS.has(b)) return; const k = b + "|" + (u.tier ? u.name : u.id); if (!seen[k]){ seen[k] = 1; c[b] = (c[b] || 0) + 1; } });
     let sum = 0, e = 0; field.forEach(u => { add(u); sum += u.dmg; if (u.elite) e++; }); bench.forEach(u => add(u, true)); c["绝技"] = e;
-    const harm = (c["调和"] || 0) >= 1, lv = {};
+    const harm = (c["调和"] || 0) >= 1 && !bondBanned("调和"), lv = {};
     for (const b in c){ const n = c[b] + (harm && coreS.has(b) ? 1 : 0); let l = 0; for (const t of T[b] || []) if (n >= t) l++; if (b === "独行" && c[b] !== 1) l = 0; lv[b] = l; }
     field.forEach(u => u.share = u.dmg / (sum || 1));
     return {key:S.stage, field, bench, level:b => lv[b] || 0, core:coreS, sub:subS, uses:LAYER_BONDS}; };
@@ -1161,12 +1175,11 @@ function srecModel(){
 }
 // 用完整的叠层预估（真实伤害占比、站位）复算一套阵容
 function srecEval(field, bench, stage = S.stage){
-  const K = S.stack, last = Math.max(2, Math.min(15, Math.round(+K.last) || 14)), a = Math.max(1, Math.min(last - 1, Math.round(+K.start[stage]) || 1));
-  const B = {field:field.concat(Array(9).fill(null)).slice(0, 9), bench:bench.concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE)}, bd = stackBoard(stage, B);
-  const R = STACK.run({first:a, last, base:{}, acq:K.acq, refresh:K.refresh, spend:K.spend, row:K.row, ov:K.ov, front:{}, strat:S.strat, enemies:stackEnemies, secs:r => roundLimit(r) * Math.max(0, +K.secs || 0) / 100}, () => bd);
+  const cfg = stackCfg(stage), B = {field:field.concat(Array(9).fill(null)).slice(0, 9), bench:bench.concat(Array(BENCH_SIZE).fill(null)).slice(0, BENCH_SIZE)}, bd = stackBoard(stage, B), R = STACK.run(cfg, () => bd);
+  const eaten = bd.geo && bd.level("阿戈尔") > 0 && String(cfg.ov["吞噬"] ?? "") !== "0" ? bd.geo.eaten() : new Map();   // 被吞噬的干员不参战，不算输出
   const on = {}; [...LAYER_BONDS].forEach(b => { if (bd.level(b) > 0 && (R.final.ex[b] || 0) > 0) on[b] = {ex:R.final.ex[b], lo:R.final.lo[b] || 0, hi:R.final.hi[b] || 0}; });
   const w = wantSet(), sum = k => Object.entries(on).reduce((t, [b, v]) => t + (!w.size || w.has(b) ? v[k] : 0), 0);
-  return {on, sum:sum("ex"), lo:sum("lo"), hi:sum("hi"), first:a, last, dps:bd.field.reduce((t, x) => t + x.dmg, 0)};
+  return {on, sum:sum("ex"), lo:sum("lo"), hi:sum("hi"), first:cfg.first, last:cfg.last, dps:bd.field.reduce((t, x) => t + (eaten.has(x) ? 0 : x.dmg), 0)};
 }
 async function runSrec(){
   if (srec.busy){ srec.stop = true; return; }
@@ -1250,7 +1263,8 @@ function renderDps(state){
 // 联合模式：PRTS「联合模拟中领袖生命值 = 表中数值 ×（存活人数 + 1%）」；表中是单人份
 const bossMulti = mode => /^(标准|险境|绝境|终极)模拟$/.test(mode || "");
 const fmtT = t => t >= 60 ? `${Math.floor(t/60)}分${(t%60).toFixed(1)}秒` : `${t.toFixed(1)}秒`;
-function bossSim(state, scale = 1, capOverride){
+// scale：只放大你自己的输出（出伤节奏、灼燃累积不变）。o.log：不管死没死都算满时间，记下队友每步的伤害；o.mates：直接用记下的队友伤害
+function bossSim(state, scale = 1, capOverride, o = {}){
   const bs = S.boss, B = BOSSES.list.find(b => b.name === bs.name); if (!B) return null;
   const hpArr = B.hp[bs.mode] || [];
   const hidden = !!(bs.hidden && hpArr.length > 1);
@@ -1258,19 +1272,22 @@ function bossSim(state, scale = 1, capOverride){
   const alive = multi ? Math.min(4, Math.max(1, Math.round(+bs.alive || 4))) : 1;
   const mate = multi && alive > 1 ? Math.max(0, +(bs.mate ?? 100) || 0) : 0;
   const HPfull = hidden ? hpArr[1] : hpArr[0], HP = HPfull * (multi ? alive + 0.01 : 1);
-  const mateK = (alive - 1) * mate / 100 / (scale || 1);   // 队友伤害 = 你“原本”的伤害 × 人数 × 比例
+  const mateK = (alive - 1) * mate / 100;   // 队友伤害 = 你的伤害 × 人数 × 比例
   const def0 = bs.def !== "" && bs.def != null ? +bs.def : (hidden ? B.hdef : B.def);
   const res0 = bs.res !== "" && bs.res != null ? +bs.res : (hidden ? B.hres : B.res);
-  let mul0 = (+bs.extra || 0) / 100 * scale;
+  let mul0 = (+bs.extra || 0) / 100, true0 = mul0;
   const opts = (B.opts||[]).concat(hidden ? (B.hiddenOpts||[]) : []);
-  opts.forEach(o => { const on = bs.opts[o.key] ?? o.def; mul0 *= on ? (hidden ? o.hiddenMul ?? o.mul : o.mul) : (o.alt ?? 1); });
-  const phases = (B.phases||[]).slice().sort((a,b) => b.below - a.below);
+  const phases = (B.phases||[]).slice();
+  opts.forEach(o => { const on = bs.opts[o.key] ?? o.def, m = on ? (hidden ? o.hiddenMul ?? o.mul : o.mul) : (o.alt ?? 1);
+    if (o.key !== "dir") return void (mul0 *= m);
+    // 冲击之械的方向减伤适用于全部伤害；普通形态要到 50% 生命以下才召唤，隐秘核心登场就有
+    if (hidden){ mul0 *= m; true0 *= m; } else if (on) phases.push({below:.5, mul:m, tmul:m, label:"生命低于 50%：召唤<冲击之械>"}); });
+  phases.sort((a,b) => b.below - a.below);
   // 阶段 k：已触发前 k 个生命阈值（生命只减不增，阈值效果视为持续）
-  const st = [{def:def0, res:res0, mul:mul0}];
-  phases.forEach((p,i) => { const q = st[i]; st.push({def:q.def*(p.defMul||1), res:Math.min(100, q.res+(p.resAdd||0)), mul:q.mul*(p.mul??1)}); });
-  // 物理/法术减伤不影响真伤。冲击之械的方向减伤适用于全部伤害。
-  const trueMul = B.name==="假想敌：械" ? mul0 : (+bs.extra || 0) / 100 * scale;
-  const target = s => ({def:s.def, res:s.res, trueRatio:s.mul ? trueMul/s.mul : 1});
+  const st = [{def:def0, res:res0, mul:mul0, tmul:true0}];
+  phases.forEach((p,i) => { const q = st[i]; st.push({def:q.def*(p.defMul||1), res:Math.min(100, q.res+(p.resAdd||0)), mul:q.mul*(p.mul??1), tmul:q.tmul*(p.tmul??1)}); });
+  // 物理/法术减伤不影响真伤
+  const target = s => ({def:s.def, res:s.res, trueRatio:s.mul ? s.tmul/s.mul : 1});
   const cap = capOverride || Math.max(10, +bs.cap || 600);
   // 回合开始后领袖要过一会儿才出现：这段时间技力照常回复（技能可能已经放了），但伤害只从领袖出现算起
   const pre = Math.max(0, +(bs.pre ?? 0) || 0);
@@ -1279,7 +1296,8 @@ function bossSim(state, scale = 1, capOverride){
   const leR = state.res && state.res["莱塔尼亚"], leOn = !!(leR && leR.level >= 1), leL = layersOf("莱塔尼亚") || 0;
   const pBu = leOn && leR.total >= 6 ? Math.min(1, (30 + 0.1 * leL) / 100) : 0;
   const SUM_LIFE = 100 / 15; // 每秒流失 15% 最大生命，约 6.67 秒
-  const ctx = {...ctxFor(state), horizon:cap + pre, fight:{killRate, leAura: leOn ? 20 * pBu * killRate * SUM_LIFE : 0}};
+  const SUM_CAP = leOn && leR.total >= 6 ? 20 : 10; // 场上最多同时存在几个
+  const ctx = {...ctxFor(state), horizon:cap + pre, fight:{killRate, leAura: leOn ? 20 * pBu * Math.min(killRate * SUM_LIFE, SUM_CAP) : 0}};
   const units = [], timed = []; let peak = null;
   S.field.slice(0, fieldCap()).forEach((u,i) => {
     if (!u) return;
@@ -1288,30 +1306,31 @@ function bossSim(state, scale = 1, capOverride){
     R.team.forEach(x => { if (x.win.length) timed.push({...x, from:i, who:u.name}); });   // 治疗 / 辅助的减益和鼓舞也要算
     if (R.heal) return;
     units.push({u, i, R, rt: st.map(s => R.rates(target(s), 1)), memo:new Map(), dmg:0, dn:0, ds:0, db:0});
-    const pk = R.peak(target(st[0])) * mul0 / (scale || 1); if (!peak || pk > peak.v) peak = {v:pk, name:u.name};
+    const pk = R.peak(target(st[0])) * mul0; if (!peak || pk > peak.v) peak = {v:pk, name:u.name};
   });
   // 限时效果：同类取最高（降防、降抗的百分比和固定值分开算）；鼓舞不给自己，吟游者自身不受鼓舞
   const nField = Math.max(1, S.field.slice(0, fieldCap()).filter(Boolean).length - 1);
-  const ratesAt = (x, k, inB, now) => {
-    if (!timed.length) return (inB ? x.rtB : x.rt)[k];
-    const a = {vuln:0, mvuln:0, defP:0, defF:0, resP:0, inspire:0, atkP:0}; let any = false;
+  const ratesAt = (x, k, inB, now, half) => {
+    const low = half && !!(x.R.SP && x.R.SP.noLow);
+    if (!timed.length && !low) return (inB ? x.rtB : x.rt)[k];
+    const a = {vuln:0, mvuln:0, defP:0, defF:0, resP:0, inspire:0, atkP:0, aspd:0, defX:0}; let any = low;
     for (const e of timed){
-      if ((e.k === "inspire" || e.k === "atkP") && e.from === x.i) continue;
+      if (/^(?:inspire|atkP|aspd|defX)$/.test(e.k) && e.from === x.i) continue;
+      const g = e.grp || e.only, inG = g && CALC.inGroup(OPS[x.u.name], CALC.src(x.u.name), g); if (e.only && !inG) continue;
       if (!e.win.some(w => now >= w[0] && now < w[1])) continue;
-      const v = e.one ? e.v / nField : e.v; if (v > a[e.k]){ a[e.k] = v; any = true; }
+      const v = e.one ? e.v / nField : e.grp && inG ? e.vg : e.v; if (v > a[e.k]){ a[e.k] = v; any = true; }
     }
     if (!any) return (inB ? x.rtB : x.rt)[k];
-    const key = [k, inB, ...Object.values(a)].join(); let r = x.memo.get(key);
+    const key = [k, inB, low, ...Object.values(a)].join(); let r = x.memo.get(key);
     if (!r){
       const en = inB ? stB[k] : target(st[k]);
-      r = x.R.rates({...en, def:Math.max(0, en.def * (1 - a.defP/100) - a.defF), res:en.res * (1 - a.resP/100), mvuln:a.mvuln}, 1, {flat:/吟游者/.test((CALC.src(x.u.name)||{}).branch) ? 0 : a.inspire, atkP:a.atkP});
-      const own = 1 + (x.R.Ms.vuln||0)/100, k2 = Math.max(1, (1 + a.vuln/100) / own);   // 脆弱取最高，不和溯光星源的天赋叠加
-      if (k2 > 1) ["N","S","S2","B","C","E","D"].forEach(q => r[q] *= k2), r.O = r.O.map(v => v * k2);
+      const own = 1 + (x.R.Ms.vuln||0)/100, mul = Math.max(1, (1 + a.vuln/100) / own);   // 脆弱取最高，不和溯光星源的天赋叠加
+      r = x.R.rates({...en, low, defX:a.defX, def:Math.max(0, en.def * (1 - a.defP/100) - a.defF), res:en.res * (1 - a.resP/100), mvuln:a.mvuln}, 1, {flat:/吟游者/.test((CALC.src(x.u.name)||{}).branch) ? 0 : a.inspire, atkP:a.atkP, aspd:a.aspd, mul});
       x.memo.set(key, r);
     }
     return r;
   };
-  // 灼燃：天赋「造成法术伤害时附带 X% 的灼燃损伤」按该干员造成的伤害累积，满 1000 爆发：
+  // 灼燃：天赋「造成法术伤害时附带 X% 的灼燃损伤」按该干员造成的法术伤害累积，满 1000 爆发：
   // 1200 元素伤害 + 法抗 −20 持续 10 秒（爆发期间不再累积）；有「足迹」天赋的再按每 X 秒 Y% 攻击力法术伤害算
   const BAR = 1000, BURST = 1200, BURST_T = 10, BURST_RES = 20;
   const burnOn = units.some(x => x.R.burn);
@@ -1327,37 +1346,39 @@ function bossSim(state, scale = 1, capOverride){
   const sumDps = res => (1 - pBu) * sumHit(450 * atkK, res) / 3 + pBu * sumHit(950 * atkK, res) * 1.25 / 3;
   const killT = []; if (sumOn) for (let i = 0; (i + 0.5) * 10 / kills < cap; i++) killT.push((i + 0.5) * 10 / kills);
   let sumDmg = 0;
-  let hp = HP, t = 0, k = 0, kill = null, mateDmg = 0; const dt = 0.1, marks = [];
+  let hp = HP, t = 0, k = 0, kill = null, mateDmg = 0, n0 = 0; const dt = 0.1, marks = [], mateLog = [];
   while (t < cap - 1e-9 && units.length){
     const inB = t < burstEnd;
-    let step = 0; const part = units.map(x => { const d = x.R.damageSplit(ratesAt(x, k, inB, t + pre), t + pre, t + pre + dt); // 卡西米尔附加真伤不受物理/法术减伤，保留用户指定的全局倍率。
-      d.n = (d.n-d.tn)*st[k].mul + d.tn*trueMul;
-      d.s = (d.s-d.ts)*st[k].mul + d.ts*trueMul; d.b = 0;
+    let step = 0; const part = units.map(x => { const d = x.R.damageSplit(ratesAt(x, k, inB, t + pre, hp < HP / 2), t + pre, t + pre + dt); // 卡西米尔附加真伤不受物理/法术减伤，保留用户指定的全局倍率。
+      d.n = (d.n-d.tn)*st[k].mul + d.tn*st[k].tmul;
+      d.s = (d.s-d.ts)*st[k].mul + d.ts*st[k].tmul; d.b = 0; d.g *= st[k].mul;
       // 秘术师：领袖出现前攒下的攻击能量，一见面就全部打出去
       if (t === 0 && pre > 0 && x.R.stored) d.n += x.rt[0].H * x.R.stored.k * Math.min(x.R.stored.n, Math.floor(pre / x.R.Fn.interval)) * st[k].mul;
       if (x.R.foot && t < footEnd) d.b += x.R.magicHit(inB ? stB[k] : st[k], x.R.foot.pct, d.s > 0) / x.R.foot.period * dt * st[k].mul;
       step += d.n + d.s + d.b; return d; });
     if (burnOn && !inB){
-      units.forEach((x,i) => { if (x.R.burn) bar += x.R.burn/100 * (part[i].n + part[i].s + part[i].b); });
+      units.forEach((x,i) => { if (x.R.burn) bar += x.R.burn/100 * (part[i].g + part[i].b); });
       if (bar >= BAR){
         const x = units.find(x => x.R.burn), i = units.indexOf(x);
-        part[i].b += BURST * trueMul; step += BURST * trueMul;
+        part[i].b += BURST * st[k].tmul; step += BURST * st[k].tmul;
         bar = 0; burstEnd = t + dt + BURST_T; bursts.push(t + dt);
         const fx = units.find(x => x.R.foot); if (fx) footEnd = t + dt + fx.R.foot.win;
       }
     }
     let sd = 0;
-    if (sumOn){ const n = killT.filter(x => x <= t && x > t - SUM_LIFE).length; if (n) sd = n * sumDps((inB ? stB : st)[k].res) * dt * st[k].mul; }
-    step += sd;
-    const ms = (step - sd) * mateK; step += ms;
+    if (sumOn){ const n = Math.min(SUM_CAP, killT.filter(x => x <= t && x > t - SUM_LIFE).length); if (n) sd = n * sumDps((inB ? stB : st)[k].res) * dt * st[k].mul; }
+    const ms = o.mates ? o.mates[n0] || 0 : step * mateK; n0++;
+    if (o.log) mateLog.push(ms);
+    step = (step + sd) * scale + ms; sd *= scale;
     const f = step >= hp ? hp / step : 1;
+    if (scale !== 1) part.forEach(d => { d.n *= scale; d.s *= scale; d.b *= scale; });
     units.forEach((x,i) => { x.dn += part[i].n*f; x.ds += part[i].s*f; x.db += part[i].b*f; x.dmg = x.dn + x.ds + x.db; });
     mateDmg += ms * f; sumDmg += sd * f;
-    if (step >= hp){ kill = t + dt*f; hp = 0; break; }
-    hp -= step; t += dt;
+    if (step >= hp && !o.log){ kill = t + dt*f; hp = 0; break; }
+    hp = Math.max(hp - step, 1e-9); t += dt;
     while (k < phases.length && hp / HP < phases[k].below){ marks.push({t, label:phases[k].label}); k++; }
   }
-  return {B, HP, HPfull, pre, bursts, burnOn, sumOn, sumDmg, kills, pBu, multi, alive, mate, mateDmg, hidden, def0, res0, mul0, st, phases, units, timed, peak, kill, hpLeft:hp, cap, marks, opts};
+  return {B, HP, HPfull, pre, bursts, burnOn, sumOn, sumDmg, kills, pBu, multi, alive, mate, mateDmg, hidden, def0, res0, mul0, st, phases, units, timed, peak, kill, hpLeft:hp, cap, marks, opts, mateLog};
 }
 // 干员名下面的小字：伤害类型、攻击力、对领袖（初始阶段）每击伤害；物理没破防时提示只剩 5%
 function bossHitLine(R, en){
@@ -1371,7 +1392,8 @@ function bossHitLine(R, en){
 }
 // 输出整体乘以 k 倍后能否在 T 秒内击杀；二分求刚好够用的 k
 function bossNeedScale(state, T){
-  const ok = k => { const r = bossSim(state, k, T); return r.kill != null; };
+  const b = bossSim(state, 1, T, {log:true}), mates = b && b.mateLog;   // 队友照原来的节奏输出，只看你要放大多少
+  const ok = k => bossSim(state, k, T, {mates}).kill != null;
   let lo = 0, hi = 1;
   if (ok(1)) { hi = 1; } else { lo = 1; hi = 2; while (!ok(hi)) { lo = hi; hi *= 2; if (hi > 1024) return null; } }
   for (let i = 0; i < 22; i++){ const m = (lo + hi) / 2; if (ok(m)) hi = m; else lo = m; }
@@ -1382,6 +1404,7 @@ function bossVerdict(R){
   const bs = S.boss, T = Math.max(1, +bs.limit || 120);
   const life = bs.life === "" || bs.life == null ? null : +bs.life;
   if (!R.units.length) return null;
+  if (R.kill == null && R.cap < T) return {cls:"warn", head:"⚠️ 模拟时间不够", text:`只模拟了 ${R.cap} 秒，还没到时限 ${T} 秒，判断不了。把「模拟上限」调到 ${T} 秒以上。`};
   if (R.kill != null && R.kill <= T) return {cls:"ok", head:"✅ 限时内击杀", text:`比时限 ${T} 秒早 ${(T - R.kill).toFixed(1)} 秒，不扣目标生命值。`};
   const over = R.kill != null ? Math.ceil(R.kill - T) : null;
   if (over != null && life != null && over < life) return {cls:"warn", head:"⚠️ 超时但能通过", text:`超时 ${over} 秒，扣 ${over} 点目标生命值，剩余 ${life - over}。`};
@@ -1410,7 +1433,7 @@ function renderBoss(state){
     <label title="进入领袖轮时所有玩家剩余目标生命值合并；超时每秒扣 1 点">剩余目标生命值（合计）<input type="number" min="0" step="1" data-bs="life" value="${esc(bs.life??"")}" placeholder="不填=只看是否超时"></label>
   </div>`;
   if (!B){ $("bossBox").innerHTML = html + `<div class="muted" style="margin-top:6px">点上方头像选择领袖（标“隐”的有隐秘核心形态），再点一次取消。共 ${BOSSES.list.length} 个领袖，其中 ${BOSSES.list.filter(b=>b.hidden).length} 个有隐秘核心形态。</div>`; return; }
-  const R = bossSim(state);
+  const R = bossSim(state, 1, Math.max(10, +bs.cap || 600, +bs.limit || 120));   // 至少算到时限
   if (R.opts.length) html += `<div style="margin:6px 0">${R.opts.map(o => `<label style="display:block;font-size:13px"><input type="checkbox" data-bopt="${o.key}" ${(bs.opts[o.key] ?? o.def)?"checked":""}> ${esc(o.label)}</label>`).join("")}</div>`;
   const total = R.units.reduce((a,x) => a + x.dmg, 0) + (R.sumDmg || 0);
   const big = R.kill != null
@@ -1429,8 +1452,8 @@ function renderBoss(state){
     html += `<div class="verdict ${V.cls}"><b>${V.head}</b> ${V.text}<div style="margin-top:3px">${need}</div></div>`;
   }
   if (R.burnOn) html += `<div class="muted" style="font-size:12px">灼燃爆发：${R.bursts.length ? R.bursts.filter(b => R.kill == null || b <= R.kill).map(b => `第 ${b.toFixed(1)} 秒`).join("、") : "未触发"}（每次 1200 元素伤害、法抗 −20 持续 10 秒）</div>`;
-  const KN = {vuln:"敌人受到的伤害", mvuln:"敌人受到的法术伤害", defP:"敌人防御", defF:"敌人防御", resP:"敌人法抗", inspire:"鼓舞：全队攻击力", atkP:"队友攻击力"};
-  if (R.timed.length) html += `<div class="muted" style="font-size:12px">限时效果（按技能开启时间计入）：${R.timed.map(x => `${esc(x.who)} ${KN[x.k]}${/^(def|res)/.test(x.k) ? "−" : "+"}${f0(x.v)}${/^(inspire|defF)$/.test(x.k) ? "" : "%"}${x.one ? "（只给 1 名随机队友，按平均算）" : ""}`).join("；")}</div>`;
+  const KN = {vuln:"敌人受到的伤害", mvuln:"敌人受到的法术伤害", defP:"敌人防御", defF:"敌人防御", resP:"敌人法抗", inspire:"鼓舞：全队攻击力", atkP:"队友攻击力", aspd:"队友攻速", defX:"天赋减防上限"};
+  if (R.timed.length) html += `<div class="muted" style="font-size:12px">限时效果（按技能开启时间计入）：${R.timed.map(x => `${esc(x.who)} ${KN[x.k]}${/^(def|res)/.test(x.k) ? "−" : "+"}${f0(x.v)}${/^(inspire|defF|aspd)$/.test(x.k) ? "" : "%"}${x.only ? `（只给${esc(x.only)}）` : x.grp ? `（${esc(x.grp)} ${f0(x.vg)}%）` : ""}${x.one ? "（只给 1 名随机队友，按平均算）" : ""}`).join("；")}</div>`;
   if (R.peak && R.peak.v > 3e5) html += `<div class="note">注意：领袖单次最多承受 30 万伤害，超过的那一击不会造成伤害。${esc(R.peak.name)} 的单次伤害约 ${f0(R.peak.v)}，模拟没有扣掉这部分。</div>`;
   if (R.phases.length) html += `<div class="muted" style="font-size:12px">阶段：${R.phases.map(p => {
       const m = R.marks.find(x => x.label === p.label);
@@ -1461,24 +1484,19 @@ function enemyStat(row){
   return {E, L, hp: hp0 * sc, def: (L.def||0) * sc, res: L.res||0};
 }
 function roundSim(state){
-  const T = roundT(), ctx = {...ctxFor(state), horizon:T}, tg = Math.max(1, +S.calc.targets || 1);
-  const units = [];
-  S.field.slice(0, fieldCap()).forEach((u,i) => {
-    if (!u) return;
-    const R = CALC.evaluate(u, {zone:"field", idx:i}, ctx);
-    // 近战位干员打不到空中敌人（特性写明可远程攻击的除外，如领主）；资料缺失时按能打到算
-    const src = (window.STATS && STATS.src && STATS.src[(STATS.map||{})[u.name] ?? u.name]) || {};
-    R.air = src.pos !== "近战位" || /远程攻击/.test(src.trait || "");
-    if (!R.error && !R.heal) units.push(R);
-  });
+  const T = roundT(), tg = Math.max(1, +S.calc.targets || 1), byRank = {};
+  // 对普通敌人时，「攻击范围内有精英或领袖」这类加成不生效
+  const unitsFor = foe => byRank[foe] || (byRank[foe] = S.field.slice(0, fieldCap()).map((u,i) => u && CALC.evaluate(u, {zone:"field", idx:i}, {...ctxFor(state), horizon:T, foe})).filter(R => R && !R.error && !R.heal));
   const rows = S.round.rows.filter(x => x.n > 0).map(row => {
-    const st = enemyStat(row), en = {def:st.def, res:st.res}, nT = Math.min(tg, row.n);
-    const fly = /飞行|空/.test(st.E.move), us = fly ? units.filter(R => R.air) : units;
-    const dmg = us.reduce((a,R) => a + R.damageIn(R.rates(en, nT), 0, T), 0);
-    const one = us.reduce((a,R) => a + R.damageIn(R.rates(en, 1), 0, T), 0);
-    const each = dmg > 0 ? st.hp / (dmg / T) : Infinity;   // 平均每只占用的秒数（含群攻分摊）
-    return {row, st, dps: dmg / T, sdps: one / T, each, time: each * row.n, kill1: one > 0 ? st.hp / (one / T) : Infinity};
+    const st = enemyStat(row), en = {def:st.def, res:st.res, air:/飞行|空/.test(st.E.move)}, nT = Math.min(tg, row.n);   // 近战位打不到空中敌人（可远程攻击的、技能能对空的除外）
+    const us = unitsFor(st.E.rank === "普通" ? "普通" : "精英"), low = us.some(R => R.SP && R.SP.noLow);
+    const all = (n, half) => us.reduce((a,R) => a + R.damageIn(R.rates({...en, low:half}, n), 0, T), 0);
+    // 有人不打半血以下的敌人时，上半管和下半管血分开算
+    const dps = n => { const a = all(n, false) / T; if (!low) return a; const b = all(n, true) / T; return a > 0 && b > 0 ? 2 / (1/a + 1/b) : 0; };
+    const d = dps(nT), one = dps(1), each = d > 0 ? st.hp / d : Infinity;   // 平均每只占用的秒数（含群攻分摊）
+    return {row, st, dps:d, sdps:one, each, time: each * row.n, kill1: one > 0 ? st.hp / one : Infinity};
   });
+  const units = unitsFor(Object.keys(byRank)[0] || "精英");
   const need = rows.reduce((a,x) => a + x.time, 0), total = rows.reduce((a,x) => a + x.row.n, 0);
   // 输出不够时：按“先打最快能打死的”贪心估算时限内能击倒几只
   let left = T, killed = 0;
@@ -1529,7 +1547,7 @@ function renderRound(state){
   }
   if (V) html += `<div class="verdict ${V.cls}"><b>${V.head}</b> ${V.text}</div>`;
   const tpl = (ENEMIES.r2024[tg] || []).find(x => x.r === tr);
-  html += `<div class="muted" style="font-size:12px;margin-top:6px">估算方法：全队输出按时间分给每种敌人（群攻按设置的敌人数量分摊），总用时与回合时限比较；空中敌人只计远程位干员（及特性可远程攻击的近战位）的输出；不模拟出怪节奏、走位、阻挡、分路和敌人技能，属于偏乐观的估计。回合时限取自 PRTS「卫戍协议/帮助」。${tpl && tpl.notes.length ? `<br>模板 ${esc(tg)} ${esc(tr)} 备注：${tpl.notes.map(esc).join("；")}` : ""}</div>`;
+  html += `<div class="muted" style="font-size:12px;margin-top:6px">估算方法：全队输出按时间分给每种敌人（群攻按设置的敌人数量分摊），总用时与回合时限比较；空中敌人只计打得到的干员（远程位、可远程攻击的近战位、技能能对空的近战位）；不模拟出怪节奏、走位、阻挡、分路和敌人技能，属于偏乐观的估计。回合时限取自 PRTS「卫戍协议/帮助」。${tpl && tpl.notes.length ? `<br>模板 ${esc(tg)} ${esc(tr)} 备注：${tpl.notes.map(esc).join("；")}` : ""}</div>`;
   $("roundBox").innerHTML = html;
   renderChips();
 }
@@ -1576,8 +1594,9 @@ const RULES_HTML = `
   <li>等级属性在该精英阶段 1 级与满级之间线性插值，超出满级按满级算。默认不计信赖加成，可在「属性 / DPS」中开启。</li>
   <li>攻击力 = (基础 + 固定加成) × (1 + Σ百分比加成) × Π(攻击力提升至X%)；攻击间隔 = (基础间隔 + 修正) ÷ (攻速/100)，攻速限制 10~600。</li>
   <li>物理伤害 = max(攻击 − 防御, 5%攻击)，法术伤害 = max(攻击 × (1 − 法抗%), 5%攻击)；“伤害提升至X%”同一来源取最大、不同来源相乘；弱点伤害取物理/法术中较高者。</li>
-  <li>DPS 只算直接伤害（含“额外附加X%攻击力伤害”类），不计元素损伤、持续伤害、召唤物、溅射/弹射。</li>
-  <li>技能：取所选技能对应 Rank 的数值。平均 DPS 模拟 x 秒：技能按初始技力 + 自然回复（自动回复 1/秒 + 技力回复加成；攻击回复 1/次攻击），就绪立即释放，不计其他技力变化（受击回复不回复）。领袖击杀模拟里有「领袖出现前（秒）」：回合开始后领袖要过一会儿才出现，这段时间技力照常回复，默认 0 秒（实测：塔露拉「日冕重烈」初始技力 38、需要 45，正好在领袖出现后第 7 秒开技能）。像「日冕重烈」这类停止攻击、每 X 秒召唤一次伤害的技能，按每 X 秒一次计算。弹药类技能（如维伊、机械师）持续时间按弹药数 × 攻击间隔估算。小怪与莱塔尼亚召唤物（领袖击杀模拟）：填「小怪被击倒（个 / 10 秒）」后，每击倒一个，【莱塔尼亚】召唤一个「一个小节」（攻击 450，间隔 3 秒），6 人时按 (30 + 0.1 × 层数)% 概率改为「一个乐部」（攻击 950，间隔 3 秒，每 3 次攻击后二连击）；召唤物攻击力吃莱塔尼亚加成，每秒流失 15% 最大生命，按存活约 6.67 秒、全程打领袖算，伤害按期望值平均。每个乐部在场时【莱塔尼亚】干员攻速 +20（可叠加，不含【调和】），按平均在场个数计入；装「莱塔尼亚小鼓」的干员每次击倒回 2 技力，折算成技力回复速度。灼燃（领袖击杀模拟）：天赋写「造成法术伤害时附带 X% 的灼燃损伤」的干员，按自己造成伤害的 X% 累积，满 1000 爆发：1200 元素伤害、法抗 −20 持续 10 秒，爆发期间不累积；塔露拉的「足迹」按爆发后 8 秒内每 0.3 秒 12% 攻击力法术伤害算（假设领袖一直站在足迹上），「停止攻击后法术伤害提升」在技能期间按最高值算。这里用的是普通敌人的灼燃数值，领袖可能有元素抗性，实际可能更低。</li>
+  <li>DPS 计入直接伤害、额外附加伤害、持续伤害、浮游单元和余震；几率触发按期望算（先扣防御再取平均）。不计其他元素损伤、干员自己的召唤物，以及打在旁边敌人身上的溅射/弹射。治疗技能的数值是治疗量，不算进伤害。</li>
+  <li>【伊比利亚】的持续伤害最多叠 10 层，按“挂在目标身上、几名【伊比利亚】干员平分”保守估算。【萨尔贡】6 人的流沙要看敌人站位，没有计入。</li>
+  <li>技能：取所选技能对应 Rank 的数值。平均 DPS 模拟 x 秒：技能按初始技力 + 自然回复（自动回复 1/秒 + 技力回复加成；攻击回复 1/次攻击），就绪立即释放，不计其他技力变化（受击回复不回复）。每次开技能分别计算：写明「部署后 N 秒内」「在场 N 秒后」「首次开技能后」的加成只在那段时间生效；放完技能后会停手、晕眩或退场的也照算；立即发动、一次打完的技能不再另算一次普攻。领袖击杀模拟里有「领袖出现前（秒）」：回合开始后领袖要过一会儿才出现，这段时间技力照常回复，默认 0 秒（实测：塔露拉「日冕重烈」初始技力 38、需要 45，正好在领袖出现后第 7 秒开技能）。像「日冕重烈」这类停止攻击、每 X 秒召唤一次伤害的技能，按每 X 秒一次计算。弹药类技能（如维伊、机械师）持续时间按弹药数 × 攻击间隔估算。小怪与莱塔尼亚召唤物（领袖击杀模拟）：填「小怪被击倒（个 / 10 秒）」后，每击倒一个，【莱塔尼亚】召唤一个「一个小节」（攻击 450，间隔 3 秒），6 人时按 (30 + 0.1 × 层数)% 概率改为「一个乐部」（攻击 950，间隔 3 秒，每 3 次攻击后二连击）；召唤物攻击力吃莱塔尼亚加成，每秒流失 15% 最大生命，按存活约 6.67 秒、全程打领袖算，伤害按期望值平均；场上最多同时算 10 个（【莱塔尼亚】6 人时 20 个）。每个乐部在场时【莱塔尼亚】干员攻速 +20（可叠加，不含【调和】），按平均在场个数计入；装「莱塔尼亚小鼓」的干员每次击倒回 2 技力，折算成技力回复速度。灼燃（领袖击杀模拟）：天赋写「造成法术伤害时附带 X% 的灼燃损伤」的干员，按自己造成的法术伤害的 X% 累积，满 1000 爆发：1200 元素伤害、法抗 −20 持续 10 秒，爆发期间不累积；塔露拉的「足迹」按爆发后 8 秒内每 0.3 秒 12% 攻击力法术伤害算（假设领袖一直站在足迹上），「停止攻击后法术伤害提升」在技能期间按最高值算。这里用的是普通敌人的灼燃数值，领袖可能有元素抗性，实际可能更低。</li>
   <li>条件类效果（开启技能时、部署后、叠加、对特定敌人……）默认不计入，在干员明细里勾选即“假设条件已满足”，可叠加的按叠满计算；常驻效果也可取消勾选。</li>
   <li>盟约效果只对战场上的成员生效；【调和】干员享受已激活核心盟约效果；【精准】3 人时扩展到所有远程干员；【绝技】按精锐状态。【灵巧】的攻速光环（【灵巧】干员及周围格子）对不是【灵巧】的战场干员默认也算上，标着「需站在旁边」，没站在旁边就在干员明细里取消勾选。盟约里写「场上所有敌人」的减益（如【奥术】3 人：敌人每次受到伤害法抗 −1，至多 −32）挂在敌人身上，所有战场干员的伤害都吃得到，默认按叠满算（打领袖时几秒就能叠满），标着「敌人减益」。【乌萨斯】6 人的「阻挡敌人期间敌人每秒受到攻击力 X% 法术伤害」是条件项，在阻挡领袖的那名【乌萨斯】干员明细里勾上。技能或天赋里「每次攻击时/后 +X，最多叠加 N 次」的增益，打领袖时一直攻击同一目标，默认按叠满算，标着「按叠满算」。其他位置相关的光环（周围/身前/两侧）用条件开关或手动加成补充。</li>
 </ul>
@@ -1588,8 +1607,8 @@ const RULES_HTML = `
   <li>按 0.1 秒步长累计全场干员伤害直到领袖生命归零；生命阈值类机制（如萨米的意志 50% 以下减伤 60%、阿利斯泰尔 50% 以下防御翻倍法抗+45、胄 20% 以下减伤 50%）在触发后持续生效。</li>
   <li><b>联合模拟的人数</b>：标准/险境/绝境/终极模拟是 4 人一起打同一个领袖。按 PRTS，领袖生命值 = 单人数值 ×（存活人数 + 1%），4 人都在就是 4.01 倍，每淘汰 1 人少 1 份。队友的伤害按「队友平均输出（你的 %）」估算：100% 表示每个队友和你打得一样多，这时存活人数几乎不影响击杀时间；队友输出低，剩下的就要你补上，判定里的「需要你的输出达到现在的 ×N」就是在队友输出不变时你要达到的倍率。极速模拟和规程等级是单人模式，不受影响。</li>
   <li><b>技能怎么算</b>：持续伤害（场地、中毒、浮游单元）、连击、弹药、第二次开启的加强、持续时间无限的技能都按时间算；几率触发的按期望值；给敌人的减防、减抗、易伤和给队友的鼓舞只在技能开着的时候生效，同类取最高。需要特定条件的加成默认不勾，在干员详情里可以自己勾上。没算进去的部分会在干员详情里写「未计入」。</li>
-  <li><b>能否通过</b>：PRTS 记载领袖轮作战时长上限 120 秒（所有模式相同），计时结束后战斗继续，但每超时 1 秒扣 1 点目标生命值（所有玩家剩余目标生命值合并）。模拟器据此判定：限时内击杀 = 完美；超时秒数 &lt; 剩余目标生命值 = 能过但扣血；否则失败。“需要 ×k 倍”是把全队输出整体放大后二分求出的倍率，考虑了技能节奏和阶段减伤。</li>
-  <li><b>回合模拟</b>：回合时限取自 PRTS（1～2 回合 45 秒、3～5 回合 55 秒、6 回合 70 秒、7～8 回合 85 秒、9～10 回合 95 秒、11～13 回合 115 秒）。敌人池为当前赛季「规程」的战术特训敌人（按类别），属性取自敌人页面；2024 模板来自第一期「敌人一览」的回合详情（敌人组与现赛季不同，只作参考）。全队输出按时间分给各种敌人，总用时与时限比较；空中敌人只计远程位干员（及特性写明可远程攻击的近战位）的输出；输出不足时按“先打最快能打死的”估算漏怪数，每只扣 1 点目标生命值（每回合最多 10）。不模拟出怪节奏、走位、阻挡、分路和敌人技能。</li>
+  <li><b>能否通过</b>：PRTS 记载领袖轮作战时长上限 120 秒（所有模式相同），计时结束后战斗继续，但每超时 1 秒扣 1 点目标生命值（所有玩家剩余目标生命值合并）。模拟器据此判定：限时内击杀 = 完美；超时秒数 &lt; 剩余目标生命值 = 能过但扣血；否则失败。“需要 ×k 倍”是你自己的输出要放大多少（队友照原来的节奏打），考虑了技能节奏和阶段减伤。</li>
+  <li><b>回合模拟</b>：回合时限取自 PRTS（1～2 回合 45 秒、3～5 回合 55 秒、6 回合 70 秒、7～8 回合 85 秒、9～10 回合 95 秒、11～13 回合 115 秒）。敌人池为当前赛季「规程」的战术特训敌人（按类别），属性取自敌人页面；2024 模板来自第一期「敌人一览」的回合详情（敌人组与现赛季不同，只作参考）。全队输出按时间分给各种敌人，总用时与时限比较；空中敌人只计打得到的干员：远程位、特性写明可远程攻击的近战位（远程攻击会打折），以及技能能对空的近战位；「对精英或领袖」的加成只在打这两类敌人时生效；输出不足时按“先打最快能打死的”估算漏怪数，每只扣 1 点目标生命值（每回合最多 10）。不模拟出怪节奏、走位、阻挡、分路和敌人技能。</li>
   <li><b>叠层预估</b>（盟约 / 计算 → 叠层预估）：按前期 / 过渡 / 终局站位逐回合算每个盟约叠多少层，给出进入领袖战时的期望层数和范围，可以一键填入层数设置。相邻干员和触发次数可以改，算法写在页面底部。「站位」里选地图，自动或手动排格子和朝向；「推荐阵容」按总层数或指定盟约的层数找阵容并排好位。</li>
   <li><b>简洁 / 完整</b>：战场右上角切换。简洁版只显示头像和盟约汇总（已激活的、差 1~2 人的），点头像回到完整版并打开该干员明细。<b>阵容库</b>（顶部按钮 / 手机底栏）用简洁版列出所有保存的阵容，可直接载入或删除。</li>
   <li><b>前期 / 过渡 / 终局</b>：战场上方切换。每个阵容有三套站位，盟约、DPS、装备推荐都按当前阶段计算，保存和阵容库会保留所有阶段。「复制到…」把当前阶段整套复制到另一个阶段，方便在前期基础上改出过渡。</li>
@@ -1628,16 +1647,16 @@ function teamAvg(state){
   S.field.slice(0, fieldCap()).forEach((u,i) => {
     if (!u) return;
     const R = CALC.evaluate(u, {zone:"field", idx:i}, ctx);
-    if (!R.error && R.typeN !== "heal") sum += R.avg;
+    if (!R.error && !R.heal) sum += R.avg;
   });
   return sum;
 }
 const levelSum = st => Object.values(st.res).reduce((a,r) => a + r.level, 0);
 // 临时改动阵容 → 重新计算盟约 → 求值 → 还原
 function withTemp(mut, fn){
-  const snap = {field:S.field.slice(), bench:S.bench.slice(), layers:{...S.layers}};
+  const snap = {field:S.field.slice(), bench:S.bench.slice(), layers:{...S.layers}, temp:S.temp};
   try { mut(); return fn(compute()); }
-  finally { S.field = snap.field; S.bench = snap.bench; S.layers = snap.layers; }
+  finally { S.field = snap.field; S.bench = snap.bench; S.layers = snap.layers; S.temp = snap.temp; }
 }
 function allUnits(){
   const out = [];
@@ -1668,7 +1687,9 @@ function recoLongTerm(state, maxTier){
         : eq.map((r,k) => ({equips:eq.map((y,j) => j === k ? e.name : y), rep:r})).filter(t => t.rep !== ISO && !(hasIso && isoBondOf(t.rep)));
       let best = null;
       tries.forEach(t => {
-        const R = CALC.evaluate({...x.u, equips:t.equips}, x.pos, ctx);
+        const u = {...x.u, equips:t.equips};
+        // 带着变形同构体时，换装备会改变盟约，要整队重算
+        const R = hasIso && t.equips.concat(t.rep || []).some(isoBondOf) ? withTemp(() => { S.field[x.i] = u; }, st => CALC.evaluate(u, x.pos, ctxFor(st))) : CALC.evaluate(u, x.pos, ctx);
         if (R.error) return;
         const gain = R.avg - x.base;
         if (!best || gain > best.gain) best = {x, gain, pct:x.base > 0 ? gain / x.base : 0, rep:t.rep};
@@ -1872,6 +1893,8 @@ function waveEnemy(){
 }
 const planBoss = () => BOSSES.list.find(b => b.name === PLAN.boss) || null;
 
+// 普通攻击能不能打到空中：远程位或能远程攻击，且分支没写只打地面敌人
+const hitsAir = src => CALC.hitsAir(src);
 // 每名干员单独（无盟约、无装备）对波次敌人 / 首领的 DPS 和定位
 let featCache = {key:"", F:null};
 function opFeatures(){
@@ -1879,7 +1902,7 @@ function opFeatures(){
   const key = JSON.stringify([en, B && B.name, S.calc.x, S.calc.trust, PLAN.strat]);
   if (featCache.key === key) return featCache.F;
   const F = {};
-  withTemp(() => { S.field = Array(9).fill(null); S.bench = Array(BENCH_SIZE).fill(null); S.layers = {}; }, st => {
+  withTemp(() => { S.field = Array(9).fill(null); S.bench = Array(BENCH_SIZE).fill(null); S.layers = {}; S.temp = 0; }, st => {
     const base = {...ctxFor(st), strat:STRAT[PLAN.strat] || null};
     const ctxW = {...base, calc:{...S.calc, def:en.def, res:en.res, targets:1}};
     const ctxB = B ? {...base, calc:{...S.calc, def:B.def, res:B.res, targets:1}} : null;
@@ -1894,7 +1917,7 @@ function opFeatures(){
         if (ctxB && !f.heal){ const RB = CALC.evaluate(u, pos, ctxB); if (!RB.error) f.boss = RB.avg; }
       }
       if (f.cls === "医疗") f.heal = true;
-      f.ranged = f.pos === "远程位" || /远程攻击/.test((src && src.trait) || "");
+      f.ranged = hitsAir(src);
       f.melee = f.pos === "近战位";
       f.tank = f.cls === "重装";
       F[o.name] = f;
@@ -1922,12 +1945,12 @@ function planModel(){
   const V = {}, OB = {};
   D.operators.forEach(o => {
     const n = o.name, f = F[n]; let v;
-    if (f.heal) v = 1.6;
+    if (f.heal && !f.dmg) v = 1.6;
     else if (!f.known) v = 1.2;
     else {
       let d = f.dmg * (f.magic ? 1 - 0.5 * refraction : 1) / refW;
       if (B) d = 0.6 * d + 0.4 * f.boss / refB;
-      v = 2.6 * d * dmgMul;
+      v = 2.6 * d * dmgMul; if (f.heal) v = Math.max(1.6, v);
     }
     V[n] = v + 0.12 * f.tier;
     OB[n] = o.bonds.filter(b => !bondBanned(b)).map(b => BI[b]);
@@ -1960,8 +1983,8 @@ function planModel(){
     if (zhong){ let n = 0; for (let i = 0; i < L.length; i++) if (L[i]) n++; s += n >= 5 ? 6 : n >= 4 ? 4.5 : n >= 3 ? 3 : 0; }
     let ranged = 0, melee = 0, heal = 0, tank = 0, fast = 0;
     team.forEach(n => { const f = F[n]; s += V[n];
-      if (f.ranged && !f.heal && f.dmg > 0) ranged++; if (f.melee) melee++; if (f.heal) heal++; if (f.tank) tank++;
-      if (!f.heal && f.dmg > 0 && f.iv <= 1.05) fast++; });
+      if (f.ranged && f.dmg > 0) ranged++; if (f.melee) melee++; if (f.heal) heal++; if (f.tank) tank++;
+      if (f.dmg > 0 && f.iv <= 1.05) fast++; });
     s -= w("飞行") * 3 * Math.max(0, 3 - ranged);
     s -= w("隐匿") * 3 * Math.max(0, 2 - melee);
     s -= Math.max(w("元素"), w("持续")) * 5 * (heal ? 0 : 1);
@@ -1972,11 +1995,11 @@ function planModel(){
   }
   // 每个变形要有一名本身没有这个盟约、还没变形过的人来带
   function isoAssign(team, xs){
-    const used = new Set(), out = [];
-    for (const i of xs){ const b = D.bonds[i].name;
-      const h = team.filter(n => !used.has(n) && !OPS[n].bonds.includes(b)).sort((a,c) => V[a] - V[c])[0];
-      if (!h) return null; used.add(h); out.push({n:h, b, eq:ISO_EQ[b]}); }
-    return out;
+    const list = team.slice().sort((a,c) => V[a] - V[c]);
+    const go = (k, used) => { if (k === xs.length) return []; const b = D.bonds[xs[k]].name;
+      for (const n of list){ if (used.includes(n) || OPS[n].bonds.includes(b)) continue; const r = go(k + 1, used.concat(n)); if (r) return [{n, b, eq:ISO_EQ[b]}, ...r]; }
+      return null; };
+    return go(0, []);
   }
   // 贪心挑变形：每个变形（同构体 + 一件装备）要带来足够收益才用
   function isoPick(team, ci, extra, k = K){
@@ -2039,78 +2062,83 @@ function planSearch(M){
   return out;
 }
 
-// 目标盟约：找出刚好达成所有目标的最少干员组合（深度优先 + 剪枝）
+// 目标盟约：找出达成所有目标的最少干员组合。
+// 只有“覆盖哪几个目标、是不是调和”影响结果，所以把干员按这个特征归类，对类别按人数从少到多穷举，再挑每类里最强的人
 function goalSearch(M){
   const goals = Object.entries(PLAN.goals || {}).filter(([b, l]) => l > 0 && BONDS[b] && !bondBanned(b)).map(([b, l]) => ({b, i:BI[b], need:THRESH[b][Math.min(l, THRESH[b].length) - 1], l:Math.min(l, THRESH[b].length)}));
   if (!goals.length) return null;
-  const {avail, V, levels, bestTeam, isoAssign, ISOI, K} = M, cap = fieldCap();
-  const gTier = +PLAN.gTier || 6;
-  const locked = PLAN.gLock ? S.field.slice(0, cap).filter(u => u && !isWild(u)).map(u => u.name) : [];
-  const pool = avail.filter(n => tierOf(n) <= gTier && !locked.includes(n));
-  const harmOps = bondBanned("调和") ? [] : pool.filter(n => OPS[n].bonds.includes("调和"));
-  const met = (t, xs) => { const L = levels(t, xs); return goals.every(g => L[g.i] >= g.l); };
-  // 下界：剩余缺口最大的盟约还差几人（调和可替所有核心 +1，按 1 人算；变形每个 +1）
-  const deficit = (t, xs) => { const c = {}; t.forEach(n => OPS[n].bonds.forEach(b => c[b] = (c[b]||0) + 1)); xs.forEach(i => { const b = D.bonds[i].name; c[b] = (c[b]||0) + 1; });
-    const harm = !bondBanned("调和") && (c["调和"]||0) >= 1;
-    return goals.map(g => ({g, d: g.need - (c[g.b]||0) - (harm && CORE.includes(g.b) ? 1 : 0)})); };
-  const sols = new Map(); let nodes = 0, best = Infinity;
-  const NODE_MAX = 40000;
-  const isoSet = new Set(ISOI), xs = [];
-  (function dfs(team){
-    if (++nodes > NODE_MAX) return;
-    const ds = deficit(team, xs), open = ds.filter(x => x.d > 0);
-    if (!open.length && met(team, xs)){
-      const iso = xs.length ? isoAssign(team, xs) : [];
-      if (!iso) return;
-      const k = team.slice().sort().join("|") + "#" + xs.slice().sort().join(",");
-      if (!sols.has(k)){ sols.set(k, {team:team.slice(), iso}); best = Math.min(best, team.length); }
-      return;
-    }
-    const remK = K - xs.length;
-    const lb = Math.max(0, ...open.map(x => x.d - (isoSet.has(BI[x.g.b]) ? remK : 0)));
-    if (team.length + lb > Math.min(cap, best + 1)) return;
-    // 先试变形（不占人），每个盟约的变形按顺序加，避免重复排列
-    if (remK > 0) for (const x of open){ const i = BI[x.g.b];
-      if (!isoSet.has(i) || (xs.length && xs[xs.length - 1] > i)) continue;
-      xs.push(i); dfs(team); xs.pop(); if (nodes > NODE_MAX) return; }
-    // 选候选最少的未达成盟约来分支
-    let pick = null, cands = null;
-    open.forEach(x => { const cs = pool.filter(n => !team.includes(n) && OPS[n].bonds.includes(x.g.b));
-      if (CORE.includes(x.g.b) && !team.some(n => OPS[n].bonds.includes("调和"))) harmOps.forEach(n => !team.includes(n) && !cs.includes(n) && cs.push(n));
-      if (!cands || cs.length < cands.length){ pick = x; cands = cs; } });
-    if (!cands || !cands.length) return;
-    const cover = n => open.filter(x => OPS[n].bonds.includes(x.g.b)).length;
-    cands.sort((a,b) => cover(b) - cover(a) || V[b] - V[a]);
-    for (const n of cands.slice(0, 10)){ team.push(n); dfs(team); team.pop(); if (nodes > NODE_MAX) return; }
-  })(locked.slice());
-  const list = [...sols.values()].map(({team:t, iso}) => ({team:t, iso, size:t.length, val:t.reduce((a,n) => a + V[n], 0)}))
-    .sort((a,b) => a.size - b.size || a.iso.length - b.iso.length || b.val - a.val).slice(0, 6);
+  const {avail, V, bestTeam, K} = M, cap = fieldCap(), gTier = +PLAN.gTier || 6, NG = goals.length, harmOK = !bondBanned("调和");
+  const core = goals.map(g => CORE.includes(g.b)), iso = goals.map(g => !!ISO_EQ[g.b]), solo = goals.findIndex(g => g.b === "独行");
+  // 场上保留的人按实际状态算：占位各算一名、同名只算一名、已有的变形盟约算数、装备栏满了或已有变形的不能再变形
+  const lockU = PLAN.gLock ? S.field.slice(0, cap).filter(Boolean) : [], seen = {}, fixed = [];
+  lockU.forEach((u, i) => { const {base, iso:x} = unitBonds(u), id = isWild(u) ? u.name + "#" + i : u.name, first = !seen[id]; seen[id] = seen[id] || new Set();
+    const bs = base.concat(x), has = goals.map(g => bs.includes(g.b) && !seen[id].has(g.b) ? 1 : 0); bs.forEach(b => seen[id].add(b));
+    fixed.push({n:u.name, u, has, own:goals.map(g => seen[id].has(g.b)), harm:harmOK && bs.includes("调和"), can:first && !isWild(u) && !u.equips.includes(ISO) && freeSlots(u) >= 2}); });
+  const locked = [...new Set(lockU.filter(u => !isWild(u)).map(u => u.name))], pool = avail.filter(n => tierOf(n) <= gTier && !locked.includes(n));
+  const by = new Map(); pool.forEach(n => { const has = goals.map(g => OPS[n].bonds.includes(g.b) ? 1 : 0), harm = harmOK && OPS[n].bonds.includes("调和"), k = has.join("") + (harm ? "h" : ""); if (!by.has(k)) by.set(k, {has, own:has.map(Boolean), harm, can:true, ops:[]}); by.get(k).ops.push(n); });
+  const sigs = [...by.values()], weight = x => x.has.reduce((a, v) => a + v, 0) + (x.harm ? core.filter(Boolean).length : 0); sigs.forEach(x => x.ops.sort((a, b) => V[b] - V[a])); sigs.sort((a, b) => weight(b) - weight(a));
+  const c0 = goals.map((_, i) => fixed.reduce((a, f) => a + f.has[i], 0)), h0 = fixed.some(f => f.harm), roomN = cap - lockU.length;
+  // 变形的携带者：本身没有这个盟约、装备栏够、每人最多带一个
+  const carriers = (xs, cnt) => { const cand = fixed.map((f, i) => ({f, i})).concat(sigs.flatMap((g, i) => Array.from({length:cnt[i]}, (_, k) => ({f:g, s:i, k})))).reverse();
+    const go = (k, used) => { if (k === xs.length) return []; for (const c of cand){ if (used.includes(c) || !c.f.can || c.f.own[xs[k]]) continue; const r = go(k + 1, used.concat(c)); if (r) return [{c, g:xs[k]}, ...r]; } return null; };
+    return go(0, []); };
+  const NODE_MAX = 60000, found = []; let nodes = 0, cut = false, best = Infinity;
+  const at = size => { const visited = new Set(), cnt = sigs.map(() => 0);
+    (function dfs(k){
+      const key = cnt.join(","); if (visited.has(key)) return; visited.add(key); if (++nodes > NODE_MAX){ cut = true; return; }
+      const harm = h0 || sigs.some((x, i) => cnt[i] && x.harm), c = c0.map((v, g) => v + sigs.reduce((a, x, i) => a + cnt[i] * x.has[g], 0));
+      if (solo >= 0 && c[solo] > 1) return;
+      const d = goals.map((g, i) => Math.max(0, g.need - c[i] - (harm && core[i] ? 1 : 0))), xs = d.flatMap((v, i) => Array(iso[i] ? v : v ? 99 : 0).fill(i));
+      const as = xs.length <= K ? carriers(xs, cnt) : null;
+      if (as){ if (k === size) found.push({cnt:cnt.slice(), as, size:lockU.length + k}); return; }   // 人数更少就够的，不再加人
+      if (k >= size) return;
+      const left = size - k, hs = !harm && sigs.some(x => x.harm) ? 1 : 0;
+      if (d.some((v, i) => v - (iso[i] ? K : 0) - (core[i] ? hs : 0) > left)) return;
+      // 缺口最大的目标由谁来补；只差变形携带者时谁都可以
+      const w = d.map((v, i) => [v - (iso[i] ? K : 0) * .5, i]).filter(x => d[x[1]] > 0).sort((a, b) => b[0] - a[0]), pick = xs.length <= K || !w.length ? -1 : w[0][1];
+      sigs.forEach((x, i) => { if (cut || cnt[i] >= x.ops.length) return;
+        // 目标里可变形的缺口也可能靠变形补，所以仍允许补别的目标
+        if (pick >= 0 && !(x.has[pick] || x.harm && !harm && core[pick]) && !(iso[pick] && d[pick] <= K && d.some((v, j) => v && (x.has[j] || x.harm && !harm && core[j])))) return;
+        cnt[i]++; dfs(k + 1); cnt[i]--; });
+    })(0); };
+  for (let k = 0; k <= roomN && k <= best + 1 && !cut; k++){ const n = found.length; at(k); if (found.length > n && best === Infinity) best = k; }
+  // 每类取最强的人；再各换一名次强的，给出不同选择
+  const out = new Map(), put = (sol, ops) => { const flat = ops.flat(), isoL = sol.as.map(({c, g}) => ({n:c.s === undefined ? c.f.n : ops[c.s][c.k], b:goals[g].b, eq:ISO_EQ[goals[g].b]}));
+    const team = locked.concat(flat), k = team.slice().sort().join("|") + "#" + isoL.map(x => x.b).sort(); if (!out.has(k)) out.set(k, {team, add:flat, iso:isoL, size:sol.size, val:flat.reduce((a, n) => a + V[n], 0)}); };
+  const rank = found.map(f => ({f, ops:sigs.map((x, i) => x.ops.slice(0, f.cnt[i]))})).map(x => ({...x, v:x.ops.flat().reduce((a, n) => a + V[n], 0)})).sort((a, b) => a.f.size - b.f.size || a.f.as.length - b.f.as.length || b.v - a.v).slice(0, 40);
+  rank.forEach(({f, ops}) => { put(f, ops); ops.forEach((o, i) => { const nx = sigs[i].ops[f.cnt[i]]; if (o.length && nx) put(f, ops.map((q, j) => j === i ? q.slice(0, -1).concat(nx) : q)); }); });
+  const list = [...out.values()].sort((a, b) => a.size - b.size || a.iso.length - b.iso.length || b.val - a.val).slice(0, 6);
   // 剩下的位置：按综合打分补位建议（不改动方案里的人）
-  list.forEach(x => { const f = bestTeam(-1, pool, cap, {fixed:x.team, swap:false}); x.fill = f.team.slice(x.team.length); x.isoMap = {}; x.iso.forEach(o => x.isoMap[o.n] = o.eq); });
-  return {goals, list, locked, nodes, truncated: nodes > NODE_MAX};
+  list.forEach(x => { const f = bestTeam(-1, pool.filter(n => solo < 0 || !OPS[n].bonds.includes("独行")), x.team.length + cap - x.size, {fixed:x.team, swap:false}); x.fill = f.team.slice(x.team.length); x.isoMap = {}; x.iso.forEach(o => x.isoMap[o.n] = o.eq); x.units = goalUnits(x, lockU); });
+  return {goals, list, locked, lockN:lockU.length, nodes, truncated:cut};
+}
+// 方案的实际阵容：保留的人不动（只补变形装备），新买的排在后面
+function goalUnits(x, lockU){
+  const done = new Set(), fit = u => { const eq = x.isoMap[u.name]; if (!eq || done.has(u.name) || isWild(u)) return u; done.add(u.name); return {...u, equips:u.equips.filter(Boolean).concat(ISO, eq)}; };
+  return lockU.map(fit).concat(x.add.map(n => fit({name:n, elite:false, equips:[]})));
 }
 
 // 用真实盟约效果算一遍：全队 DPS（对波次平均敌人）+ 首领击杀时间
-function planEval(team, withBoss = true, isoMap = {}){
+function planEval(team, withBoss = true, isoMap = {}, units = null){
   const en = waveEnemy(), B = planBoss();
   const calc0 = S.calc, boss0 = S.boss, d9 = S.deploy9, st0 = S.strat;
   try {
     S.strat = PLAN.strat || "";
-    S.calc = {...S.calc, def:en.def, res:en.res}; S.deploy9 = team.length > 8;
-    return withTemp(() => { S.field = unitsOf(team, isoMap); S.bench = Array(BENCH_SIZE).fill(null); S.layers = {}; }, st => {
+    S.calc = {...S.calc, def:en.def, res:en.res}; S.deploy9 = (units || team).length > 8;
+    return withBan(() => withTemp(() => { S.field = units ? units.concat(Array(9).fill(null)).slice(0, 9) : unitsOf(team, isoMap); S.bench = Array(BENCH_SIZE).fill(null); S.layers = {}; S.temp = 0; }, st => {
       const r = {dps:teamAvg(st), res:st.res, kill:null};
       if (B && withBoss){ S.boss = {...DEFAULT_BOSS, opts:{}, name:B.name, mode:PLAN.mode}; const R = bossSim(st, 1, 600); r.kill = R ? R.kill : null; }
       return r;
-    });
+    }));
   } finally { S.calc = calc0; S.boss = boss0; S.deploy9 = d9; S.strat = st0; }
 }
 
 function waveChecks(team, F){
   const c = {ranged:0, melee:0, heal:0, tank:0, magic:0, fast:0};
-  team.forEach(n => { const f = F[n]; if (f.ranged && !f.heal && f.dmg > 0) c.ranged++; if (f.melee) c.melee++; if (f.heal) c.heal++; if (f.tank) c.tank++; if (f.magic) c.magic++; if (!f.heal && f.dmg > 0 && f.iv <= 1.05) c.fast++; });
+  team.forEach(n => { const f = F[n]; if (f.ranged && f.dmg > 0) c.ranged++; if (f.melee) c.melee++; if (f.heal) c.heal++; if (f.tank) c.tank++; if (f.magic) c.magic++; if (f.dmg > 0 && f.iv <= 1.05) c.fast++; });
   const out = [], tags = new Set(PLAN.waves);
   const add = (ok, t) => out.push(`<span class="${ok?"ok":"bad"}">${ok?"✓":"⚠"} ${t}</span>`);
-  if (tags.has("飞行")) add(c.ranged >= 3, `飞行：远程输出 ${c.ranged} 人`);
+  if (tags.has("飞行")) add(c.ranged >= 3, `飞行：能打空中的输出 ${c.ranged} 人`);
   if (tags.has("隐匿")) add(c.melee >= 2, `隐匿：近战位 ${c.melee} 人`);
   if (tags.has("元素") || tags.has("持续")) add(c.heal >= 1, `${tags.has("元素")?"元素":"持续"}：医疗 ${c.heal} 人`);
   if (tags.has("致命")) add(c.tank >= 1 && c.heal >= 1, `致命：重装 ${c.tank} · 医疗 ${c.heal}`);
@@ -2121,42 +2149,49 @@ function waveChecks(team, F){
 }
 
 let planCache = {key:"", html:""}, planTimer = null;
-const planKey = () => JSON.stringify([PLAN, S.calc.x, S.calc.trust, S.calc.def, S.calc.res, Object.keys(savedAll()), PLAN.gLock ? [S.field.slice(0, fieldCap()).map(u => u && u.name), S.deploy9] : 0]);
+// 本局生效的策略只有一个：对局规划里选了就以它为准，否则看阵容自己的
+const runStrat = L => PLAN.strat || (L && L.strat) || "";
+const planKey = () => JSON.stringify([PLAN, S.calc.x, S.calc.trust, S.calc.def, S.calc.res, Object.keys(savedAll()), PLAN.gLock ? [S.field.slice(0, fieldCap()), S.deploy9] : 0]);
 // 阵容本局能不能用：被禁的人 / 要策略才有的人
 function lineupCheck(L){
   const N = L.alts ? L : normalize(L);
   const units = unitsAll(N).filter(u => OPS[u.name]);
   const bad = [...new Set(units.filter(u => opBanned(u.name)).map(u => u.name))];
-  const need = [...new Set(units.filter(u => !opBanned(u.name) && STRAT_ONLY[u.name] && STRAT_ONLY[u.name] !== PLAN.strat && STRAT_ONLY[u.name] !== N.strat).map(u => u.name))];
+  const need = [...new Set(units.filter(u => !opBanned(u.name) && STRAT_ONLY[u.name] && STRAT_ONLY[u.name] !== runStrat(N)).map(u => u.name))];
   return {bad, need, n:new Set(units.map(u => u.name)).size};
 }
 // 修补：拿不到的人先换成可用的备选，再按原阵容的盟约档位补人；其他人和位置、装备不动
 function repairLineup(L0){
-  const M = planModel(), {avail, levels, bestTeam, coreIdx} = M, A = new Set(avail);
-  const L = normalize(JSON.parse(JSON.stringify(L0)));
-  const ok = n => OPS[n] && (OPS[n].wild ? !opBanned(n) : A.has(n) || (STRAT_ONLY[n] && STRAT_ONLY[n] === L.strat && !opBanned(n)));
-  const cap = L.deploy9 ? 9 : 8, changes = [], lost = [];
+  const M = planModel(), {avail, V, bestTeam, coreIdx} = M, A = new Set(avail);
+  const L = normalize(JSON.parse(JSON.stringify(L0))), strat = runStrat(L), cap = L.deploy9 ? 9 : 8, changes = [], lost = [];
+  const ok = n => OPS[n] && !opBanned(n) && (OPS[n].wild || A.has(n) || STRAT_ONLY[n] === strat);
+  // 用完整规则数档位：整备区、精锐、占位、变形都算
+  const lv = (field, bench) => { const k = {f:S.field, b:S.bench, d:S.deploy9}; try { S.field = field; S.bench = bench; S.deploy9 = cap === 9; const r = withBan(compute).res; return D.bonds.map(b => r[b.name].level); } finally { S.field = k.f; S.bench = k.b; S.deploy9 = k.d; } };
   boardsOf(L).forEach(({st, B}) => {
-    B.bench.forEach((u,i) => { if (u && !ok(u.name)){ const c = (u.cand || []).find(ok);
-      changes.push({st, out:u.name, in:c || null, bench:true}); B.bench[i] = c ? {name:c, elite:false, equips:u.equips.slice(0, 2)} : null; } });
-    const slots = B.field.slice(0, cap), real = u => u && !OPS[u.name].wild;
-    const badIdx = slots.map((u,i) => u && !ok(u.name) ? i : -1).filter(i => i >= 0);
-    if (!badIdx.length) return;
-    const goal = levels(slots.filter(real).map(u => u.name));
-    const keep = slots.filter((u,i) => real(u) && !badIdx.includes(i)).map(u => u.name);
-    const repl = {};
-    badIdx.forEach(i => { const c = (slots[i].cand || []).find(n => ok(n) && !OPS[n].wild && !keep.includes(n) && !Object.values(repl).includes(n)); if (c) repl[i] = c; });
-    const fixed = keep.concat(Object.values(repl));
+    const goal = lv(B.field, B.bench), miss = now => goal.reduce((p, g, i) => p + (g > now[i] ? (coreIdx.has(i) ? 14 : 7) * (g - now[i]) : 0), 0);
+    const slots = B.field.slice(0, cap), real = u => u && !OPS[u.name].wild, used = new Set(slots.concat(B.bench).filter(u => real(u) && ok(u.name)).map(u => u.name));
+    const badIdx = slots.map((u,i) => u && !ok(u.name) ? i : -1).filter(i => i >= 0), badBench = B.bench.map((u,i) => u && !ok(u.name) ? i : -1).filter(i => i >= 0);
+    if (!badIdx.length && !badBench.length) return;
+    const take = u => { const c = (u.cand || []).find(n => ok(n) && !OPS[n].wild && !used.has(n)); if (c) used.add(c); return c; };
+    const swap = (u, n) => { const rest = (u.cand || []).filter(x => x !== n); return {name:n, elite:false, equips:u.equips.slice(0, slotCount(n, false)), ...(rest.length ? {cand:rest} : {})}; };
+    const repl = {}, wasB = {}; badIdx.forEach(i => { const c = take(slots[i]); if (c) repl[i] = c; });
+    badBench.forEach(i => { const u = wasB[i] = B.bench[i], c = take(u); B.bench[i] = c ? swap(u, c) : null; });
+    const field = map => B.field.map((u, i) => badIdx.includes(i) ? map[i] ? swap(slots[i], map[i]) : null : u);
     const rest = badIdx.filter(i => repl[i] === undefined && real(slots[i]));
     if (rest.length){
-      const pen = t => { const Lv = levels(t); let p = 0; goal.forEach((g, i) => { if (g > Lv[i]) p += (coreIdx.has(i) ? 14 : 7) * (g - Lv[i]); }); return -p; };
-      const r = bestTeam(-1, avail.filter(n => !fixed.includes(n)), fixed.length + rest.length, {fixed, extra:pen});
-      r.team.slice(fixed.length).forEach((n, k) => repl[rest[k]] = n);
+      const fixed = slots.filter((u,i) => real(u) && !badIdx.includes(i)).map(u => u.name).concat(Object.values(repl));
+      const pen = t => { const m = {...repl}; t.slice(fixed.length).forEach((n, k) => m[rest[k]] = n); return -miss(lv(field(m), B.bench)); };
+      const r = bestTeam(-1, avail.filter(n => !used.has(n)), fixed.length + rest.length, {fixed, extra:pen});
+      r.team.slice(fixed.length).forEach((n, k) => { repl[rest[k]] = n; used.add(n); });
     }
-    badIdx.forEach(i => { const u = slots[i], n = repl[i];
-      changes.push({st, out:u.name, in:n || null, cand:!!(n && (u.cand || []).includes(n))});
-      B.field[i] = n ? {name:n, elite:false, equips:u.equips.slice(0, slotCount(n, false)), ...((u.cand || []).filter(x => x !== n).length ? {cand:(u.cand || []).filter(x => x !== n)} : {})} : null; });
-    const now = levels(B.field.slice(0, cap).filter(real).map(u => u.name));
+    B.field = field(repl); if (st === L.stage) L.field = B.field; else L.alts[st].field = B.field;
+    // 整备区空出来的位置：只在能保住【投资人】这类整备区也算人数的盟约时补人
+    badBench.filter(i => !B.bench[i]).forEach(i => { let p = miss(lv(B.field, B.bench)), b = null; if (!p) return;
+      avail.filter(n => !used.has(n) && OPS[n].bonds.some(x => BENCH_COUNTS.has(x))).sort((a, c) => V[c] - V[a]).forEach(n => { const t = B.bench.slice(); t[i] = {name:n, elite:false, equips:[]}; const q = miss(lv(B.field, t)); if (q < p){ p = q; b = n; } });
+      if (b){ B.bench[i] = swap(wasB[i], b); used.add(b); } });
+    badBench.forEach(i => { const n = B.bench[i] && B.bench[i].name; changes.push({st, out:wasB[i].name, in:n || null, cand:!!(n && (wasB[i].cand || []).includes(n)), bench:true}); });
+    badIdx.forEach(i => { const u = slots[i], n = repl[i]; changes.push({st, out:u.name, in:n || null, cand:!!(n && (u.cand || []).includes(n))}); });
+    const now = lv(B.field, B.bench);
     goal.forEach((g, i) => { if (now[i] < g) lost.push(`${st}·${D.bonds[i].name} ${TIERS[g-1]}→${now[i] ? TIERS[now[i]-1] : "未激活"}`); });
   });
   L.name = (L0.name || "阵容") + "（修补）";
@@ -2238,15 +2273,16 @@ function buildPlan(){
   const G = goalSearch(M);
   goalRows = [];
   if (G){
-    html += `<h3 class="psh">目标盟约方案 <small>${G.goals.map(g => `${g.b}${TIERS[g.l-1]}`).join(" + ")}${G.locked.length ? ` · 保留场上 ${G.locked.length} 人` : ""}</small></h3>`;
+    html += `<h3 class="psh">目标盟约方案 <small>${G.goals.map(g => `${g.b}${TIERS[g.l-1]}`).join(" + ")}${G.lockN ? ` · 保留场上 ${G.lockN} 人` : ""}</small></h3>`;
     if (!G.list.length) html += `<div class="muted">在 ${fieldCap()} 人以内凑不出这些目标${G.truncated ? "（搜索量太大，已提前停止）" : ""}。试着降低档位、放宽阶级，或少选几个目标。</div>`;
+    else if (G.truncated) html += `<div class="muted">组合太多，搜索提前停了：下面是目前找到的方案，不保证人数最少。</div>`;
     const lockSet = new Set(G.locked);
     G.list.forEach((x, i) => {
-      const ev = planEval(x.team, false, x.isoMap);
+      const ev = planEval(x.team, false, x.isoMap, x.units);
       goalRows.push(x);
-      const add = x.team.filter(n => !lockSet.has(n));
+      const add = x.add;
       html += `<div class="libc pc">
-        <div class="lh"><b>方案 ${i+1}</b><span class="muted" style="font-size:12px">${G.locked.length ? `再买 ${add.length} 人` : `${x.size} 人`} · 空 ${fieldCap() - x.size} 个位置 · DPS ${f0(ev.dps)}</span><span style="flex:1"></span><button class="primary" data-pgload="${i}">放上战场</button></div>
+        <div class="lh"><b>方案 ${i+1}</b><span class="muted" style="font-size:12px">${G.lockN ? `再买 ${add.length} 人` : `${x.size} 人`} · 空 ${fieldCap() - x.size} 个位置 · DPS ${f0(ev.dps)}</span><span style="flex:1"></span><button class="primary" data-pgload="${i}">放上战场</button></div>
         ${teamRow(x.team, lockSet, x.fill)}
         ${isoLine(x.iso)}
         ${bondsRow(ev.res)}
@@ -2305,14 +2341,15 @@ function loadGoalTeam(x){
   const cap = fieldCap(), keep = PLAN.gLock;
   const cur = S.field.slice(0, cap).filter(Boolean);
   if (!keep && cur.length && !confirm(`用方案替换当前${S.stage}阶段的战场？`)) return;
-  const old = {}; cur.forEach(u => old[u.name] = u);
-  const f = Array(9).fill(null);
-  let noRoom = [];
-  x.team.forEach((n,i) => { const eq = (x.isoMap || {})[n]; let u = old[n] || {name:n, elite:false, equips:[]};
-    if (eq && !u.equips.includes(ISO)){ if (slotCount(n, u.elite) - u.equips.length >= 2) u = {...u, equips:[...u.equips, ISO, eq]}; else noRoom.push(n); }
-    f[i] = u; });
-  if (keep){ let j = x.team.length; cur.forEach(u => { if (!x.team.includes(u.name) && j < cap) f[j++] = u; }); }
-  S.field = f; selected = null; render(); if (isPhone()) setView("board"); toast(noRoom.length ? `已放上战场；${noRoom.join("、")} 装备栏不够，变形装备没加上` : `方案已放上${S.stage}阶段的战场`);
+  const old = {}, freed = []; cur.forEach(u => { if (!old[u.name]) old[u.name] = u; });
+  const f = keep ? x.units.slice() : x.team.map(n => { const eq = (x.isoMap || {})[n], u = old[n] || {name:n, elite:false, equips:[]};
+    if (!eq || u.equips.includes(ISO) && u.equips.includes(eq)) return u;
+    if (!u.equips.includes(ISO) && freeSlots(u) >= 2) return {...u, equips:[...u.equips.filter(Boolean), ISO, eq]};
+    freed.push(n); return {...u, equips:[ISO, eq]}; });   // 原来的装备占着栏位：换成变形装备
+  S.field = f.concat(Array(9).fill(null)).slice(0, 9); selected = null;
+  const res = compute().res, miss = Object.entries(PLAN.goals || {}).filter(([b, l]) => BONDS[b] && !bondBanned(b) && l > 0 && res[b].level < Math.min(l, THRESH[b].length)).map(x => x[0]);
+  render(); if (isPhone()) setView("board");
+  toast((miss.length ? `已放上战场，但【${miss.join("】【")}】没达到目标` : `方案已放上${S.stage}阶段的战场`) + (freed.length ? `；${freed.join("、")} 原来的装备换成了变形装备` : ""));
 }
 $("tab-plan").addEventListener("click", e => {
   const t = e.target;
@@ -2435,7 +2472,7 @@ $("tierbar").addEventListener("click", e => { const b = e.target.closest("button
 // ===== 购买清单：当前阵容各阶段要买的人，点一下记为已拿到（本机记录，换局时清空）=====
 let GOT = new Set(store.get("wsxy-got", [])), shopOpen = store.get("wsxy-shop", true);
 const saveGot = () => store.set("wsxy-got", [...GOT]);
-const runOK = n => !opBanned(n) && (!STRAT_ONLY[n] || STRAT_ONLY[n] === S.strat || STRAT_ONLY[n] === PLAN.strat);
+const runOK = n => !opBanned(n) && (!STRAT_ONLY[n] || STRAT_ONLY[n] === runStrat(S));
 function renderShop(){
   const cap = fieldCap(), seen = new Set(), groups = [];
   boardsOf(S).forEach(({st, B}) => {
@@ -2443,16 +2480,18 @@ function renderShop(){
       .sort((a,b) => TIERS.indexOf(OPS[a.name].tier) - TIERS.indexOf(OPS[b.name].tier));
     if (us.length) groups.push({st, us});
   });
-  const all = groups.flatMap(g => g.us), got = all.filter(u => GOT.has(u.name)).length;
+  // 占位每个算一名，按同一阶段最多同时要几名计
+  const need = {}; boardsOf(S).forEach(({B}) => { const c = {}; [...B.field.slice(0, cap), ...B.bench].forEach(u => { if (isWild(u)) c[u.name] = (c[u.name] || 0) + 1; }); Object.keys(c).forEach(n => need[n] = Math.max(need[n] || 0, c[n])); });
+  const qty = u => need[u.name] || 1, all = groups.flatMap(g => g.us), total = all.reduce((a, u) => a + qty(u), 0), got = all.filter(u => GOT.has(u.name)).reduce((a, u) => a + qty(u), 0);
   const bad = all.filter(u => !runOK(u.name));
-  const head = `<div class="zone-h shoph" data-shop="toggle"><b>购买清单</b><span class="muted">已拿 ${got}/${all.length}</span><span class="pbar"><i style="width:${all.length ? 100 * got / all.length : 0}%"></i></span><span style="flex:1"></span>${bad.length ? `<span class="warn">${bad.length} 人本局拿不到</span>` : ""}<span class="muted">${shopOpen ? "▴" : "▾"}</span></div>`;
+  const head = `<div class="zone-h shoph" data-shop="toggle"><b>购买清单</b><span class="muted">已拿 ${got}/${total}</span><span class="pbar"><i style="width:${all.length ? 100 * got / total : 0}%"></i></span><span style="flex:1"></span>${bad.length ? `<span class="warn">${bad.length} 人本局拿不到</span>` : ""}<span class="muted">${shopOpen ? "▴" : "▾"}</span></div>`;
   if (!all.length){ $("shopBox").innerHTML = head + (shopOpen ? '<div class="muted" style="font-size:12px">阵容里还没有干员。</div>' : ""); return; }
   if (!shopOpen){ $("shopBox").innerHTML = head; return; }
   const item = u => { const n = u.name, o = OPS[n], g = GOT.has(n), ok = runOK(n);
     const alt = !ok ? (u.cand || []).find(c => runOK(c)) : null;
     const why = opBanned(n) ? "本局被禁" : "需策略「" + STRAT_ONLY[n] + "」";
     return `<button type="button" class="shi ${g ? "got" : ""} ${ok ? "" : "ban"}" data-got="${esc(n)}" style="--tc:${TC[o.tier]}" title="${g ? "点一下取消" : "点一下记为已拿到"}">
-      <img src="${avatar(n)}" alt=""><span class="nm">${esc(n)}</span><span class="t">${o.wild ? "任意" : o.tier}</span>
+      <img src="${avatar(n)}" alt=""><span class="nm">${esc(n)}${qty(u) > 1 ? ` ×${qty(u)}` : ""}</span><span class="t">${o.wild ? "任意" : o.tier}</span>
       ${g ? '<i class="ok">✓</i>' : ""}${!ok ? `<i class="bad">${why}${alt ? "，备选 " + esc(alt) : ""}</i>` : u.cand && u.cand.length ? `<small>备：${u.cand.map(esc).join("、")}</small>` : ""}</button>`; };
   $("shopBox").innerHTML = head + groups.map(g => `${groups.length > 1 ? `<div class="stl">${g.st}</div>` : ""}<div class="shl">${g.us.map(item).join("")}</div>`).join("")
     + `<div class="shf">${bad.length ? `<button type="button" class="primary" data-shop="repair">修补阵容（换掉拿不到的 ${bad.length} 人）</button>` : ""}<button type="button" data-shop="clear">清空勾选</button><span class="muted">只记在这台设备上，按干员名记，换阵容也保留</span></div>`;
@@ -2940,9 +2979,10 @@ function recSnap(L0){
   const keep = S; let res = {};
   try { S = normalize(L0); S.field = B.field; S.bench = B.bench; res = compute().res; } finally { S = keep; }
   const bonds = Object.values(res).filter(r => r.level > 0).sort((a,b) => b.level - a.level || b.total - a.total).map(r => [r.name, r.level]);
-  const core = (bonds.find(([b]) => CORE.includes(b)) || bonds[0] || [""])[0];
+  const core = (bonds.find(([b]) => CORE.includes(b)) || [""])[0], layers = {};
+  Object.entries(L.layers || {}).forEach(([b, v]) => { if (+v > 0) layers[b] = +v; });
   const pk = recPack();
-  return {name:L.name || "", f:pk(B.field), b:pk(B.bench), bonds, core, strat:L.strat || ""};
+  return {name:L.name || "", f:pk(B.field), b:pk(B.bench), bonds, core, layers, d9:L.deploy9 ? 1 : 0, strat:L.strat || ""};
 }
 const recOps = r => [...r.f, ...r.b].filter(u => u && u.n && !(OPS[u.n] && OPS[u.n].wild)).map(u => u.n);
 function recSourceOpts(){
@@ -3031,7 +3071,7 @@ function renderRec(){
   }
   const w = rs.filter(r => r.win).length, rr = rs.filter(r => r.round), last = rs.slice(-10);
   body.innerHTML = `<div class="stt"><div><b>${rs.length}</b><span>局数</span></div><div><b>${pct(w, rs.length)}</b><span>通关率</span></div><div><b>${rr.length ? (rr.reduce((s, r) => s + r.round, 0) / rr.length).toFixed(1) : "–"}</b><span>平均回合</span></div><div><b>${pct(last.filter(r => r.win).length, last.length)}</b><span>最近 ${last.length} 局</span></div></div>`
-    + recTable("按核心盟约", recAgg(rs, r => r.core))
+    + recTable("按核心盟约", recAgg(rs, r => CORE.includes(r.core) ? r.core : "（没有核心盟约）"))
     + recTable("按策略", recAgg(rs, r => r.strat || "（没选策略）"))
     + recTable("按干员", recAgg(rs, recOps), "出场 2 局以上，按出场次数排", 2, 15)
     + recTable("按首领", recAgg(rs, r => r.bosses && r.bosses.length ? r.bosses.map(x => x.n) : r.boss), "这局遇到过这个首领")
@@ -3044,7 +3084,7 @@ const SK_DIFF = {FUNNY:"标准模拟", NORMAL:"险境模拟", HARD:"绝境模拟
 function skMode(t, d){
   t = String(t || ""); d = String(d || "");
   if (t === "MULTI") return SK_DIFF[d] || `联机 ${d}`;
-  if (t === "SINGLE"){ if (d === "FUNNY") return "极速模拟"; const m = d.match(/\d+/); if (m) return "规程等级" + m[0]; return "单人 " + (SK_DIFF[d] || d); }
+  if (t === "SINGLE"){ if (d === "FUNNY") return "极速模拟"; const m = d.match(/\d+/); if (m) return "规程等级" + (+m[0]); return "单人 " + (SK_DIFF[d] || d); }
   return [t, d].filter(Boolean).join(" ");
 }
 function skOpName(id){ let n = SK.op[id] || id; if (!OPS[n] && OPS["“" + n + "”"]) n = "“" + n + "”"; return n; }
@@ -3060,14 +3100,14 @@ function skRecord(x){
   const f = Array(9).fill(null), b = Array(BENCH_SIZE).fill(null);
   sq.forEach((u, i) => { if (i < 9) f[i] = u; else if (i - 9 < BENCH_SIZE) b[i - 9] = u; });
   const L = emptyLineup(), un = u => u && OPS[u.n] ? {name:u.n, elite:!!u.e, equips:u.q.filter(q => EQUIP[q])} : null;
-  L.field = f.map(un); L.bench = b.map(un); L.strat = SK.strat[x.bandId] || "";
-  const sn = recSnap(L), layers = {};
+  L.field = f.map(un); L.bench = b.map(un); L.deploy9 = !!f[8]; L.strat = SK.strat[x.bandId] || "";
+  const sn = recSnap(L), layers = {}, off = new Set((x.bondInfo || []).filter(y => y.activate != null && !+y.activate).map(y => skBond(y.bondId)));   // 森空岛写明没激活的，以它为准
   (x.bondInfo || []).forEach(y => { const n = skBond(y.bondId); if (+y.layer > 0 && (y.activate == null || +y.activate)) layers[n] = +y.layer; });
-  const core = sn.core || (Object.keys(layers).find(n => CORE.includes(n)) || "");
-  const bosses = (x.acBossInfo || []).map(y => ({n: SK.boss[y.bossId] || y.bossId, k: !!y.isKilled}));
+  const bonds = sn.bonds.filter(([b]) => !off.has(b)), core = (bonds.find(([b]) => CORE.includes(b)) || [""])[0] || (Object.keys(layers).find(n => CORE.includes(n)) || "");
+  const bosses = (x.acBossInfo || []).map(y => ({n: SK.boss[y.bossId] || y.bossId, k: !!y.isKilled && String(y.isKilled) !== "0" && String(y.isKilled) !== "false"}));
   const end = +x.gameEndTs || 0, start = +x.gameStartTs || 0;
-  return {id: "sk_" + x.id, src: "skland", t: new Date((end || start) * 1000).toISOString(), win: +x.completeState === 1,
-    round: +x.passRound || null, note: "", name: "", f, b, bonds: sn.bonds, core, layers,
+  return {id: "sk_" + (x.id != null && x.id !== "" ? x.id : [start, end, sq.map(u => u.n).join("")].join("_")), src: "skland", t: new Date((end || start) * 1000).toISOString(), win: +x.completeState === 1,
+    round: +x.passRound || null, note: "", name: "", f, b, bonds, core, layers, d9: f[8] ? 1 : 0,
     strat: SK.strat[x.bandId] || (x.bandId ? x.bandId : ""), banCore: [], banSub: [],
     mode: skMode(x.modeType, x.modeDifficulty), boss: bosses[0] ? bosses[0].n : "", bosses,
     coin: x.coinCost != null ? +x.coinCost : null, kills: x.killCnt != null ? +x.killCnt : null, dur: end && start && end > start ? end - start : null};
@@ -3172,7 +3212,7 @@ function recLoad(id){
   if (!confirm(`载入这局的阵容？会替换当前正在编辑的阵容（已保存的不受影响）。`)) return;
   const un = u => u ? {name:u.n, elite:!!u.e, equips:u.q || []} : null;
   const L = emptyLineup(); L.name = r.name || (r.core ? r.core + "（对局记录）" : "对局记录");
-  L.field = r.f.map(un); L.bench = r.b.map(un); L.strat = r.strat || "";
+  L.field = r.f.map(un); L.bench = r.b.map(un); L.deploy9 = !!(r.d9 || r.f[8]); L.layers = {...(r.layers || {})}; L.strat = r.strat || "";
   S = normalize(L); selected = null; refreshSaved(); render(); closeRec(); if (isPhone()) setView("board"); toast("已载入，需要的话点保存");
 }
 function openRec(form){ recFormOpen = !!form || recFormOpen; $("rec").style.display = "flex"; renderRec(); }
